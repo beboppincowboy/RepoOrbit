@@ -105,7 +105,7 @@ func TestDemoDatabaseGraphQL(t *testing.T) {
 		}
 	}
 	got := run(`{ crossRepositoryOverview(days: 30) { repositoriesCounted openIssues { value } needsAttention { kind } assignedToMe { fullName } } }`)
-	perRepo := run(`{ A: repositoryOverview(id: "1", days: 30) { openIssues { value } } }`)
+	perRepo := run(`{ A: repositoryOverview(id: "1", days: 30) { private openIssues { value } } }`)
 	perRepo2 := run(`{ B: repositoryOverview(id: "2", days: 30) { openIssues { value } contributors { login } } }`)
 	for _, part := range []string{got, perRepo, perRepo2} {
 		if err := json.Unmarshal([]byte(part), &demo); err != nil {
@@ -115,7 +115,7 @@ func TestDemoDatabaseGraphQL(t *testing.T) {
 	c := demo.Data.CrossRepositoryOverview
 	if c.RepositoriesCounted != 2 || c.OpenIssues.Value == nil || demo.Data.A.OpenIssues.Value == nil || demo.Data.B.OpenIssues.Value == nil ||
 		*c.OpenIssues.Value != *demo.Data.A.OpenIssues.Value+*demo.Data.B.OpenIssues.Value || len(c.NeedsAttention) == 0 || len(c.AssignedToMe) == 0 ||
-		!strings.Contains(perRepo2, `"login"`) {
+		!strings.Contains(perRepo, `"private":false`) || !strings.Contains(perRepo2, `"login"`) {
 		t.Fatalf("demo analytics: %s %s %s", got, perRepo, perRepo2)
 	}
 	if _, err = pool.Exec(ctx, "UPDATE repositories SET name='changed/database' WHERE id=1"); err != nil {

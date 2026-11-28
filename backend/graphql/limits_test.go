@@ -36,7 +36,7 @@ const activityFieldsForTest = `synchronized message issues { phase boundary catc
 
 const repositoryOverviewQuery = `query RepositoryOverview($id: ID!, $days: Int!) {
     repositoryOverview(id: $id, days: $days) {
-      fullName syncState activity { ` + activityFieldsForTest + ` archived }
+      fullName private syncState activity { ` + activityFieldsForTest + ` archived }
       openIssues { value coverage { covered reason through } } staleOpenIssues { value coverage { covered reason through } } pullRequestsMerged { value coverage { covered reason through } }
       firstResponseTime { seconds sampleSize coverage { covered reason through } } mergeTime { seconds sampleSize coverage { covered reason through } } issuesWithoutResponse { value }
       activeBotContributors { value coverage { covered reason through } } contributorsCoverage { covered reason through }

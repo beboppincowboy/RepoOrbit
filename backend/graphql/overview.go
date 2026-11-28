@@ -40,7 +40,7 @@ func (r *queryResolver) repositoryOverview(ctx context.Context, id string, days 
 		if err != nil {
 			return nil, fmt.Errorf("database unavailable")
 		}
-		return &model.RepositoryOverview{Overview: overview, FullName: repo.FullName, SyncState: repo.SyncState, Activity: repo.Activity}, nil
+		return &model.RepositoryOverview{Overview: overview, FullName: repo.FullName, Private: false, SyncState: repo.SyncState, Activity: repo.Activity}, nil
 	}
 
 	auth, err := r.authorizeSelected(ctx, []int64{repoID})
@@ -66,8 +66,9 @@ func (r *queryResolver) repositoryOverview(ctx context.Context, id string, days 
 					return nil, fmt.Errorf("database unavailable")
 				}
 			}
+			verifiedRepo := auth.Checks[targetID].Repo
 			return &model.RepositoryOverview{
-				Overview: overview, FullName: auth.Checks[targetID].Repo.FullName,
+				Overview: overview, FullName: verifiedRepo.FullName, Private: verifiedRepo.Private,
 				SyncState: string(repositories.SyncStateFor(true)), Activity: repo.Activity,
 			}, nil
 		},
