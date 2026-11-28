@@ -30,3 +30,24 @@ AND NOT EXISTS (SELECT 1 FROM stars st WHERE st.user_id = s.user_id AND st.repos
 UPDATE selections s SET follow_suspended_at = NULL
 WHERE s.user_id = $1 AND s.follow_suspended_at IS NOT NULL
 AND (s.source = 'owned' OR EXISTS (SELECT 1 FROM stars st WHERE st.user_id = s.user_id AND st.repository_id = s.repository_id));
+
+-- name: SyncStreamMetrics :many
+-- Activity streams of repositories still being synchronized, grouped for one metrics scrape.
+SELECT a.resource,
+       (CASE WHEN a.resource = 'pull_requests' AND a.last_error_code = 'pull_requests_disabled' THEN 'disabled' ELSE a.phase END)::text AS state,
+       COALESCE(a.last_error_code, '')::text AS error_code,
+       count(*)::bigint AS streams,
+       count(*) FILTER (WHERE a.last_success_at IS NULL)::bigint AS never_succeeded,
+       COALESCE(EXTRACT(EPOCH FROM (now() - min(a.last_success_at))), 0)::double precision AS oldest_success_age_seconds
+FROM activity_resources a
+WHERE EXISTS (SELECT 1 FROM selections s JOIN repositories r ON r.id = s.repository_id
+  WHERE s.repository_id = a.repository_id AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo))
+GROUP BY 1, 2, 3;
+
+-- name: SyncPendingChildMetrics :many
+-- Child scans (per pull request or issue) not yet complete, for repositories still being synchronized.
+SELECT c.resource, count(*)::bigint AS pending
+FROM activity_children c
+WHERE NOT c.complete AND EXISTS (SELECT 1 FROM selections s JOIN repositories r ON r.id = s.repository_id
+  WHERE s.repository_id = c.repository_id AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo))
+GROUP BY 1;

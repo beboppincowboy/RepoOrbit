@@ -53,6 +53,7 @@ func main() {
 	defer pool.Close()
 	registry := prometheus.NewRegistry()
 	workerMetrics := jobs.NewMetrics(registry, pool)
+	ingestion.RegisterSyncMetrics(registry, pool)
 	// Demo mode performs no remote ingestion: the worker stays healthy and idle.
 	done := make(chan struct{})
 	if cfg.Demo {
