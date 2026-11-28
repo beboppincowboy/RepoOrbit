@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 type credentialContextKey struct{}
@@ -35,7 +36,7 @@ func NewTelemetry(reg prometheus.Registerer, base http.RoundTripper) http.RoundT
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	labels := []string{"method", "endpoint_family", "credential_kind", "outcome"}
+	labels := []string{"method", "endpoint_family", "credential_kind", "outcome", "job_kind"}
 	t := &telemetryTransport{
 		base:        base,
 		requests:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_github_requests_total", Help: "GitHub HTTP requests by bounded endpoint and outcome."}, labels),
@@ -82,7 +83,7 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 			outcome = "other"
 		}
 	}
-	labels := []string{method, endpointFamily(req.Method, req.URL.Path), kind, outcome}
+	labels := []string{method, endpointFamily(req.Method, req.URL.Path), kind, outcome, platform.JobKind(req.Context())}
 	t.requests.WithLabelValues(labels...).Inc()
 	t.duration.WithLabelValues(labels...).Observe(time.Since(start).Seconds())
 	if outcome == "429" || outcome == "403_ratelimit" {

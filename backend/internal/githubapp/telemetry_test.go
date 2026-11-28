@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -108,7 +109,7 @@ func TestSharedClientEmitsSeparateCredentialKinds(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":1}`))}, nil
 	}))
 	for _, kind := range []string{"user", "installation"} {
-		if _, err := c.FetchRepo(WithCredentialContext(context.Background(), kind, 1), "private-token", 1); err != nil {
+		if _, err := c.FetchRepo(WithCredentialContext(platform.WithJobKind(context.Background(), "activity_issues"), kind, 1), "private-token", 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,6 +124,9 @@ func TestSharedClientEmitsSeparateCredentialKinds(t *testing.T) {
 		}
 		for _, metric := range family.Metric {
 			for _, label := range metric.Label {
+				if label.GetName() == "job_kind" && label.GetValue() != "activity_issues" {
+					t.Fatalf("job_kind = %q", label.GetValue())
+				}
 				if label.GetName() == "credential_kind" {
 					kinds[label.GetValue()] = true
 				}

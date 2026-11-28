@@ -71,6 +71,8 @@ docker compose exec worker wget -qO- http://localhost:8081/metrics
 
 Outside Compose, set `METRICS_ADDR` to enable the API's separate listener; leave it empty to disable it. Keep both listeners on a trusted internal network. Demo mode makes no GitHub calls, so it has no GitHub request series.
 
+To find what slows ingestion, group `repoorbit_github_requests_total` by `job_kind` and `endpoint_family` (`job_kind="none"` is work outside a job), and compare the `_count` and `_sum` of `repoorbit_jobs_defer_delay_seconds` by `reason`: how often jobs were put off and for how long they asked to wait. `continue` is normal pagination.
+
 For ingestion planning, scrape both processes and compare GitHub request rates by `endpoint_family` and `credential_kind`, including `403_ratelimit` and `429` outcomes. The ingestion plan requires seven days of live observations after the relevant changes before deciding whether to enable adaptive cadence; a missing series is not evidence of zero quota consumption elsewhere.
 
 ### Connect GitHub

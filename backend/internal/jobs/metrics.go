@@ -15,7 +15,7 @@ import (
 // Metrics records worker activity and collects queue state on scrape.
 type Metrics struct {
 	claims, outcomes, leaseLosses *prometheus.CounterVec
-	duration                      *prometheus.HistogramVec
+	duration, deferDelay          *prometheus.HistogramVec
 	pool                          *pgxpool.Pool
 	depth, oldest                 *prometheus.Desc
 }
@@ -26,11 +26,13 @@ func NewMetrics(reg prometheus.Registerer, pool *pgxpool.Pool) *Metrics {
 		outcomes:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_jobs_outcomes_total", Help: "Job execution outcomes."}, []string{"kind", "outcome"}),
 		leaseLosses: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_jobs_lease_losses_total", Help: "Jobs whose lease was lost."}, []string{"kind"}),
 		duration:    prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "repoorbit_jobs_duration_seconds", Help: "Job execution duration in seconds."}, []string{"kind", "outcome"}),
-		pool:        pool,
-		depth:       prometheus.NewDesc("repoorbit_queue_depth", "Jobs by queue state.", []string{"state"}, nil),
-		oldest:      prometheus.NewDesc("repoorbit_queue_oldest_age_seconds", "Age of the oldest queued job in seconds.", nil, nil),
+		deferDelay: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "repoorbit_jobs_defer_delay_seconds", Help: "Delay requested by deferred jobs, by reason.",
+			Buckets: []float64{0, 5, 30, 60, 300, 900, 3600}}, []string{"kind", "reason"}),
+		pool:   pool,
+		depth:  prometheus.NewDesc("repoorbit_queue_depth", "Jobs by queue state.", []string{"state"}, nil),
+		oldest: prometheus.NewDesc("repoorbit_queue_oldest_age_seconds", "Age of the oldest queued job in seconds.", nil, nil),
 	}
-	reg.MustRegister(m.claims, m.outcomes, m.leaseLosses, m.duration, m)
+	reg.MustRegister(m.claims, m.outcomes, m.leaseLosses, m.duration, m.deferDelay, m)
 	return m
 }
 
@@ -64,6 +66,11 @@ func (m *Metrics) Collect(ch chan<- prometheus.Metric) {
 func (m *Metrics) claim(kind Kind) {
 	if m != nil {
 		m.claims.WithLabelValues(metricKind(kind)).Inc()
+	}
+}
+func (m *Metrics) deferred(kind Kind, reason string, delay time.Duration) {
+	if m != nil {
+		m.deferDelay.WithLabelValues(metricKind(kind), reason).Observe(delay.Seconds())
 	}
 }
 func (m *Metrics) finish(kind Kind, outcome string, duration time.Duration) {
