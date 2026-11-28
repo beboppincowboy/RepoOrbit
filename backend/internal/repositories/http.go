@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // Routes serves the browser-facing repository API. Mount it behind auth.Handler.Protect, which supplies the
@@ -22,7 +23,7 @@ func (s *Service) Routes() http.Handler {
 	mux.HandleFunc("PUT /api/repositories/{id}/follow", s.selection(true, s.Follow))
 	mux.HandleFunc("DELETE /api/repositories/{id}/selection", s.selection(false, s.Deselect)) // also unfollows
 	mux.HandleFunc("POST /api/repositories/{id}/activity/refresh", s.refreshActivity)
-	return mux
+	return platform.CaptureRoute(mux)
 }
 
 // viewer returns the signed-in user's id, or writes 401 and returns ok=false (Demo viewers are refused).
@@ -104,7 +105,7 @@ func (s *Service) fail(w http.ResponseWriter, err error) {
 		}
 		http.Error(w, "access could not be verified; retry later", http.StatusServiceUnavailable)
 	default:
-		log.Printf("repositories: %v", err)
+		slog.Error("repositories", "error_class", platform.ErrorClass(err))
 		http.Error(w, "temporarily unavailable", http.StatusInternalServerError)
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/application"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/domain"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
@@ -99,7 +100,7 @@ type opView struct {
 }
 
 func decodeStrict(w http.ResponseWriter, r *http.Request, out any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec := json.NewDecoder(platform.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return errors.New("invalid JSON body")
@@ -172,7 +173,7 @@ func (s *Service) fenceHolds(w http.ResponseWriter, ctx context.Context, snap ac
 }
 
 func (s *Service) internal(w http.ResponseWriter, err error) {
-	log.Printf("issues: %v", err)
+	slog.Error("issues", "error_class", platform.ErrorClass(err))
 	http.Error(w, "temporarily unavailable", http.StatusInternalServerError)
 }
 

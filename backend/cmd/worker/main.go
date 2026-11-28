@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -36,6 +38,7 @@ func (s starRefresher) StoreStars(ctx context.Context, tx pgx.Tx, userID int64, 
 }
 
 func main() {
+	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
 	cfg, err := platform.LoadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -65,14 +68,14 @@ func main() {
 		ingestion.StartScheduler(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
 		// Selections made before durable scheduling existed get work too; the queue coalesces repeats.
 		if n, err := ingestion.ReconcileSelections(ctx, pool); err != nil {
-			log.Printf("startup reconcile failed (will retry via the periodic scheduler): %v", err)
+			slog.Error("startup reconcile failed", "error_class", platform.ErrorClass(err))
 		} else {
-			log.Printf("startup reconcile scheduled %d repositories", n)
+			slog.Info("startup reconcile scheduled repositories", "count", n)
 		}
 		go func() {
 			defer close(done)
 			if err := worker.Run(ctx); err != nil {
-				log.Printf("worker stopped: %v", err)
+				slog.Error("worker stopped", "error_class", platform.ErrorClass(err))
 				stop()
 			}
 		}()

@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
 	graph "github.com/repoorbit/repoorbit/backend/graphql"
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
@@ -22,6 +25,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
 	cfg, err := platform.LoadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -72,9 +76,10 @@ func main() {
 		api := http.NewServeMux()
 		api.Handle("/api/", repos.Routes())
 		(&issues.Service{Pool: pool, Queries: queries, GitHub: gh, Access: repos, GitHubURL: cfg.GitHubURL}).Register(api)
-		resolver.RepoAccess, repoAPI = repos, authHandler.Protect(api)
+		resolver.RepoAccess, repoAPI = repos, authHandler.Protect(platform.CaptureRoute(api))
 	}
 	router := chi.NewRouter()
+	router.Use(platform.DiscardRequestID, middleware.RequestID, platform.AccessLog(nil))
 	router.Mount("/", platform.Health(pool))
 	router.Mount("/auth", authHandler.Routes())
 	if repoAPI != nil {

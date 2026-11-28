@@ -5,7 +5,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +19,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
@@ -129,7 +130,7 @@ func (d *Deps) RefreshMetadata(ctx context.Context, job jobs.Job, fence jobs.Cla
 			continue
 		}
 		if err != nil {
-			log.Printf("ingestion: token unavailable: %v", err)
+			slog.Error("ingestion: token unavailable", "error_class", platform.ErrorClass(err))
 			transient = true
 			continue
 		}
@@ -154,7 +155,7 @@ func (d *Deps) RefreshMetadata(ctx context.Context, job jobs.Job, fence jobs.Cla
 		switch {
 		case errors.As(err, &apiErr) && apiErr.Unauthorized():
 			if rerr := d.Tokens.Revoke(ctx, uid); rerr != nil { // explicit revocation disables this credential
-				log.Printf("ingestion: revoke failed: %v", rerr)
+				slog.Error("ingestion: revoke failed", "error_class", platform.ErrorClass(rerr))
 			}
 			continue
 		case errors.As(err, &apiErr) && apiErr.RateLimited():
@@ -192,7 +193,7 @@ func (d *Deps) record(ctx context.Context, fence jobs.ClaimFence, repoID int64, 
 		return db.New(tx).RecordSyncError(ctx, db.RecordSyncErrorParams{RepositoryID: repoID, LastErrorCode: pgtype.Text{String: code, Valid: true}})
 	})
 	if err != nil {
-		log.Printf("ingestion: record status: %v", err)
+		slog.Error("ingestion: record status", "error_class", platform.ErrorClass(err))
 	}
 }
 

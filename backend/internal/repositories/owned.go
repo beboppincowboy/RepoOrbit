@@ -3,12 +3,13 @@ package repositories
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const ownedPerPage = 30
@@ -48,7 +49,7 @@ func (s *Service) Owned(ctx context.Context, userID int64, page int) (OwnedPage,
 		return OwnedPage{}, ErrSignedOut
 	}
 	if err != nil {
-		log.Printf("repositories: token unavailable: %v", err)
+		slog.Error("repositories: token unavailable", "error_class", platform.ErrorClass(err))
 		return s.ownedFallback(ctx, userID, page, time.Time{})
 	}
 	repos, more, err := s.GitHub.FetchOwnedRepos(ctx, token, page, ownedPerPage)

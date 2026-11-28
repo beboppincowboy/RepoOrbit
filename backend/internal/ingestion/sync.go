@@ -11,6 +11,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 type issueFetcher interface {
@@ -90,7 +91,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 							return nil, linkErr
 						}
 						// No map entry: the commit keeps the issue's stored links.
-						slog.Warn("issue timeline skipped", "repository", repoID, "issue", issue.Number, "err", linkErr)
+						slog.Warn("issue timeline skipped", "error_class", platform.ErrorClass(linkErr))
 						continue
 					}
 					links[issue.Number] = found

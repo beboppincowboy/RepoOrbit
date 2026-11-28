@@ -24,5 +24,5 @@ func Health(db Pinger) http.Handler {
 		}
 		_, _ = w.Write([]byte("ready"))
 	})
-	return mux
+	return CaptureRoute(mux)
 }

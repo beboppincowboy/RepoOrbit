@@ -117,6 +117,7 @@ func (e *APIError) Error() string { return fmt.Sprintf("github: status %d", e.St
 
 func (e *APIError) Unauthorized() bool { return e.Status == http.StatusUnauthorized }
 func (e *APIError) NotFound() bool     { return e.Status == http.StatusNotFound }
+func (e *APIError) ServerError() bool  { return e.Status >= http.StatusInternalServerError }
 func (e *APIError) RateLimited() bool  { return !e.RetryAt.IsZero() }
 
 func apiError(resp *http.Response) *APIError {

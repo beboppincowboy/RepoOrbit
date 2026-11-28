@@ -3,13 +3,14 @@ package issues
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/repoorbit/repoorbit/backend/internal/accessfence"
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/application"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
@@ -34,7 +35,7 @@ func (a accessAdapter) check(ctx context.Context, userID, repoID int64, fresh bo
 	case !d.Allowed:
 		if private {
 			if err := a.s.Queries.WipeActorDrafts(ctx, db.WipeActorDraftsParams{UserID: userID, RepositoryID: repoID}); err != nil {
-				log.Printf("issues: wipe drafts: %v", err)
+				slog.Error("issues: wipe drafts", "error_class", platform.ErrorClass(err))
 			}
 		}
 		return d, application.AccessNotFound, nil
@@ -94,6 +95,6 @@ func (a accessAdapter) Token(ctx context.Context, userID int64) (string, error) 
 
 func (a accessAdapter) Revoke(ctx context.Context, userID int64) {
 	if err := a.s.Access.TokenSource.Revoke(ctx, userID); err != nil {
-		log.Printf("issues: revoke failed: %v", err)
+		slog.Error("issues: revoke failed", "error_class", platform.ErrorClass(err))
 	}
 }

@@ -5,10 +5,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const (
@@ -56,7 +58,7 @@ func (h *Handler) Routes() http.Handler {
 			mux.Handle("GET /auth/github/installed", h.Protect(h.Installed))
 		}
 	}
-	return mux
+	return platform.CaptureRoute(mux)
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +69,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	} else if token, v, err := h.session(r); err == nil {
 		out["user"], out["csrfToken"] = map[string]any{"login": v.Login, "demo": false}, h.Service.CSRFToken(token)
 	} else if !errors.Is(err, ErrUnauthenticated) {
-		log.Printf("auth: session lookup failed: %v", err)
+		slog.Error("auth: session lookup failed", "error_class", platform.ErrorClass(err))
 		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -105,7 +107,7 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("auth: sign-in failed: %v", err) // never includes tokens or codes
+	slog.Error("auth: sign-in failed", "error_class", platform.ErrorClass(err))
 	http.Redirect(w, r, h.AppURL+"/login?error=signin", http.StatusFound)
 }
 
@@ -113,7 +115,7 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: h.secure(), SameSite: http.SameSiteLaxMode})
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		if err := h.Service.Logout(r.Context(), c.Value); err != nil {
-			log.Printf("auth: logout failed: %v", err)
+			slog.Error("auth: logout failed", "error_class", platform.ErrorClass(err))
 			http.Error(w, "logout failed", http.StatusInternalServerError)
 			return
 		}
@@ -141,7 +143,7 @@ func (h *Handler) Protect(next http.Handler) http.Handler {
 		token, v, err := h.session(r)
 		if err != nil {
 			if !errors.Is(err, ErrUnauthenticated) {
-				log.Printf("auth: session lookup failed: %v", err)
+				slog.Error("auth: session lookup failed", "error_class", platform.ErrorClass(err))
 				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 				return
 			}

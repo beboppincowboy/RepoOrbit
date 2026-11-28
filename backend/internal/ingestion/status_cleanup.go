@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // isStatusLabel matches SQL status_label_rank: the three status labels of ADR 0003, case-insensitively.
@@ -82,7 +83,7 @@ func (d *Deps) githubError(installation int64, token string, err error) error {
 	case isAPI && api.RateLimited():
 		return &jobs.Defer{RetryAt: api.RetryAt, Reason: CodeRateLimited}
 	case errors.As(err, &transport), isAPI && (api.Unauthorized() || api.Status >= 500):
-		log.Printf("ingestion: status cleanup deferred: %v", err)
+		slog.Error("ingestion: status cleanup deferred", "error_class", platform.ErrorClass(err))
 		return &jobs.Defer{RetryAt: d.Clock.Now().Add(cleanupRetry), Reason: CodeUpstream}
 	}
 	return fmt.Errorf("status cleanup: %w", err)

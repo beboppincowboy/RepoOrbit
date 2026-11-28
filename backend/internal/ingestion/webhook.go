@@ -19,6 +19,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/accessfence"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // maxWebhookBody bounds the request body. GitHub allows up to 25 MB, but every supported event is a small
@@ -109,7 +110,7 @@ func WebhookHandler(d WebhookDeps) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+		body, err := io.ReadAll(platform.MaxBytesReader(w, r.Body, maxWebhookBody))
 		if err != nil {
 			var tooBig *http.MaxBytesError
 			if errors.As(err, &tooBig) {
@@ -144,7 +145,7 @@ func WebhookHandler(d WebhookDeps) http.Handler {
 				http.Error(w, "bad payload", http.StatusBadRequest)
 				return
 			}
-			slog.Error("webhook not accepted", "event", event, "err", err)
+			slog.Error("webhook not accepted", "error_class", platform.ErrorClass(err))
 			http.Error(w, "not accepted", http.StatusInternalServerError) // GitHub can redeliver
 			return
 		}
