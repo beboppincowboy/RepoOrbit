@@ -40,7 +40,9 @@ export function useRepositoryOverview(session: ViewerSession, repositoryId: stri
         throw error;
       }
     },
-    placeholderData: (previous, query) => query?.queryKey[1] === session.mode && query.queryKey[2] === session.user?.login && query.queryKey[3] === repositoryId ? previous : undefined,
+    placeholderData: (previous, query) => previous?.private === false
+      && query?.queryKey[1] === session.mode && query.queryKey[2] === session.user?.login && query.queryKey[3] === repositoryId
+      ? previous : undefined,
     gcTime: 0,
     refetchOnWindowFocus: ({ state }) => !(state.error instanceof RepositoryAccessUnverifiedError && state.error.retryAt),
     retry: (count, error) => !(error instanceof RepositoryAccessUnverifiedError || error instanceof GraphQLUnavailableError) && count < 3,
@@ -62,7 +64,8 @@ export function useRepositoryOverview(session: ViewerSession, repositoryId: stri
   });
   const snapshotReason = query.error instanceof GraphQLUnavailableError ? query.error.message
     : query.error instanceof RepositoryAccessUnverifiedError && query.error.retryAt ? "GitHub rate-limited access checks." : null;
-  const snapshot = snapshotReason ? queryClient.getQueryState<RepositoryOverview>(snapshotKey) : undefined;
+  const saved = snapshotReason ? queryClient.getQueryState<RepositoryOverview>(snapshotKey) : undefined;
+  const snapshot = saved?.data?.private === false ? saved : undefined;
   const overview = query.isError ? snapshot?.data : query.data;
   const selection = useSelectedRepositories(session);
   const metadata = useSelectedRepositoryMetadata(session);

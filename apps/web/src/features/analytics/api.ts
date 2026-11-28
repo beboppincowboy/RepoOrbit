@@ -10,6 +10,7 @@ export type RateMetric = { rate: number | null; numerator: number | null; denomi
 
 export type RepositoryOverview = {
   fullName: string;
+  private: boolean;
   syncState: SyncState;
   activity: ActivityStatus & { archived: boolean };
   openIssues: CountMetric;
@@ -40,7 +41,7 @@ export async function fetchRepositoryOverview(id: string, days: MetricWindow, si
     repositoryOverview: RepositoryOverview | null;
   }>(`query RepositoryOverview($id: ID!, $days: Int!) {
     repositoryOverview(id: $id, days: $days) {
-      fullName syncState activity { ${activityFields} archived }
+      fullName private syncState activity { ${activityFields} archived }
       openIssues { ${countFields} } staleOpenIssues { ${countFields} } pullRequestsMerged { ${countFields} } openPullRequests { ${countFields} }
       firstResponseTime { ${medianFields} } mergeTime { ${medianFields} } issuesWithoutResponse { value }
       activeBotContributors { ${countFields} } contributorsCoverage { ${coverageFields} }

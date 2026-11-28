@@ -8,6 +8,7 @@ const fullActivity = { synchronized: true, message: '', archived: false, issues:
 
 const repoOverview = (id: string) => ({
   fullName: `ada/repo-${id}`,
+  private: false,
   syncState: 'awaiting-sync',
   activity: fullActivity,
   openIssues: { value: 4, coverage: covered },

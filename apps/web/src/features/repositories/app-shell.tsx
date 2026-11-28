@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { matchQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { logout, type ViewerSession } from "@/features/auth/api";
 import { GraphQLUnavailableError } from "@/shared/api/errors";
 import type { MetricWindow } from "@/shared/api/transport";
@@ -66,13 +66,21 @@ export function AppShell({ session, children }: { session: ViewerSession; childr
     }, Math.max(1000, delay + 1000));
     return () => window.clearTimeout(timer);
   }, [login, mode, queryClient, retryTime]);
+  const [, refreshSavedLinks] = useReducer(revision => revision + 1, 0);
+  useEffect(() => {
+    const filter = { queryKey: repositorySnapshotsKey(session) };
+    return queryClient.getQueryCache().subscribe(event => {
+      if (event.type === "removed" && matchQuery(filter, event.query)) refreshSavedLinks();
+    });
+  }, [queryClient, session]);
+
   const saved = new Map<string, { fullName: string; days: MetricWindow }>();
   if (!demo && (limited || metadata.error instanceof GraphQLUnavailableError)) {
     const rowIds = new Set(rows.map(row => row.repo.id));
-    for (const [key, snapshot] of queryClient.getQueriesData<{ fullName: string }>({ queryKey: repositorySnapshotsKey(session) })) {
+    for (const [key, snapshot] of queryClient.getQueriesData<{ fullName: string; private: boolean }>({ queryKey: repositorySnapshotsKey(session) })) {
       const [, , , id, days] = key;
       if (
-        snapshot
+        snapshot?.private === false
         && typeof id === "string"
         && (days === 7 || days === 30 || days === 90)
         && !rowIds.has(id)

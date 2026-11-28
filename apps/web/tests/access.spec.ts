@@ -49,7 +49,17 @@ test('select an owned repository, then install the app to reveal a private one',
   await page.getByRole('button', { name: 'Start syncing 1 repository' }).click();
   await expect(page.getByText('Connected. Awaiting sync.')).toBeVisible();
   await page.goto('/');
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'secret' }).click();
+  const [overviewResponse] = await Promise.all([
+    page.waitForResponse(response => {
+      const request = response.request();
+      return new URL(response.url()).pathname === '/graphql'
+        && request.method() === 'POST'
+        && request.postDataJSON()?.query?.startsWith('query RepositoryOverview');
+    }),
+    page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'secret' }).click(),
+  ]);
+  const overview = await overviewResponse.json();
+  expect(overview.data?.repositoryOverview?.private).toBe(true);
   const privateRepo = page.getByRole('heading', { name: 'secret', exact: true });
   await expect(privateRepo).toBeVisible();
   await page.getByRole('button', { name: 'Sync details' }).click();

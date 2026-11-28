@@ -6,7 +6,7 @@ const covered = { covered: true, reason: null, through: '2026-11-17T08:00:00Z' }
 const stream = { phase: 'current', boundary: '2026-08-01T00:00:00Z', catchupThrough: null, lastSuccessAt: '2026-11-17T08:00:00Z', failureCode: null, jobState: 'queued', nextAttemptAt: '2026-11-17T09:00:00Z' };
 const child = { complete: true, pendingChildren: 0, lastSuccessAt: '2026-11-17T08:00:00Z', failureCode: null, nextAttemptAt: null };
 const overview = {
-  fullName: 'ada/repo-1', syncState: 'awaiting-sync',
+  fullName: 'ada/repo-1', private: false, syncState: 'awaiting-sync',
   activity: { synchronized: true, message: '', archived: false, issues: stream, pullRequests: stream, releases: stream, reviews: child, comments: child, issueEvents: { traversal: stream, historicalGap: false }, futureResources: [] },
   openIssues: { value: 5, coverage: covered }, staleOpenIssues: { value: 0, coverage: covered }, pullRequestsMerged: { value: 1, coverage: covered }, openPullRequests: { value: 1, coverage: covered },
   firstResponseTime: { seconds: 3600, sampleSize: 2, coverage: covered }, mergeTime: { seconds: 7200, sampleSize: 1, coverage: covered }, issuesWithoutResponse: { value: 0 },

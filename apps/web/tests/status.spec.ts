@@ -8,7 +8,7 @@ const res = (over: object = {}) => ({ phase: 'current', boundary: '2026-11-01T00
 // full SyncStatus from / to the workspace header); metadata comes from the selection and retryAt from the details query.
 const unknown = { value: null, coverage: { covered: false, reason: 'not_synchronized', through: null } };
 const repositoryOverview = (syncState: string, activity: object) => ({
-  fullName: 'ada/repo-10', syncState, activity: { ...activity, archived: false },
+  fullName: 'ada/repo-10', private: false, syncState, activity: { ...activity, archived: false },
   openIssues: unknown, staleOpenIssues: unknown, pullRequestsMerged: unknown,
   firstResponseTime: { seconds: null, sampleSize: null, coverage: unknown.coverage }, mergeTime: { seconds: null, sampleSize: null, coverage: unknown.coverage },
   issuesWithoutResponse: { value: null }, eventsCoveredFrom: null, windowStart: '2026-10-19T00:00:00Z',

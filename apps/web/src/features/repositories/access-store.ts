@@ -468,16 +468,19 @@ export function recordAccessVerified(session: ViewerSession, repositoryId: strin
   return recordSingleOutcome(undefined, session, repositoryId, { status: "verified" }, startedAtSeq);
 }
 
-export function recordOverviewSnapshot<T>(
+export function recordOverviewSnapshot(
   queryClient: QueryClient,
   session: ViewerSession,
   repositoryId: string,
   days: MetricWindow,
-  data: T,
+  data: { private?: boolean },
   startedAtSeq: number,
 ): void {
-  if (!recordAccessVerified(session, repositoryId, startedAtSeq)) return;
-  queryClient.setQueryData(repositorySnapshotKey(session, repositoryId, days), data);
+  const isPublic = data.private === false;
+  if (!isPublic) queryClient.removeQueries({ queryKey: repositorySnapshotPrefix(session, repositoryId) });
+  if (recordAccessVerified(session, repositoryId, startedAtSeq) && isPublic) {
+    queryClient.setQueryData(repositorySnapshotKey(session, repositoryId, days), data);
+  }
 }
 
 export function recordOverviewUnavailable(

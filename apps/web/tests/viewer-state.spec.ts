@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { logout, sessionQuery, type ViewerSession } from '../src/features/auth/api';
 import { issueDraftStorageKey } from '../src/features/issues/drafts';
 import { repositorySnapshotKey, selectedRepositoriesKey } from '../src/features/repositories/query-keys';
-import { currentAccessSeq, recordAccessDenied, recordAccessUnverified, recordAccessVerified, resetViewerSelection } from '../src/features/repositories/access-store';
+import { currentAccessSeq, recordAccessDenied, recordAccessUnverified, recordAccessVerified, recordOverviewSnapshot, resetViewerSelection } from '../src/features/repositories/access-store';
 import { mockWindowStorage } from './mocks';
 
 const session: ViewerSession = { mode: 'real', user: { login: 'ada', demo: false }, csrfToken: null };
@@ -37,6 +37,26 @@ test.describe('access outcome ordering', () => {
     expect(recordAccessVerified(session, 'r-unverified', currentAccessSeq())).toBe(true);
   }));
 });
+
+for (const visibility of [{ private: true }, {}]) {
+  test(`overview visibility ${JSON.stringify(visibility)} evicts only that viewer and repository's snapshots`, () => {
+    const qc = new QueryClient();
+    const publicOverview = { private: false };
+    const otherViewer = { ...session, user: { login: 'other', demo: false } };
+    recordOverviewSnapshot(qc, session, 'r-snapshot', 7, publicOverview, currentAccessSeq());
+    recordOverviewSnapshot(qc, session, 'r-snapshot', 30, publicOverview, currentAccessSeq());
+    recordOverviewSnapshot(qc, session, 'r-other', 7, publicOverview, currentAccessSeq());
+    recordOverviewSnapshot(qc, otherViewer, 'r-snapshot', 7, publicOverview, currentAccessSeq());
+    expect(qc.getQueryData(repositorySnapshotKey(session, 'r-snapshot', 7))).toEqual(publicOverview);
+    expect(qc.getQueryData(repositorySnapshotKey(session, 'r-snapshot', 30))).toEqual(publicOverview);
+
+    recordOverviewSnapshot(qc, session, 'r-snapshot', 90, visibility, currentAccessSeq());
+
+    for (const days of [7, 30, 90] as const) expect(qc.getQueryState(repositorySnapshotKey(session, 'r-snapshot', days))).toBeUndefined();
+    expect(qc.getQueryData(repositorySnapshotKey(session, 'r-other', 7))).toEqual(publicOverview);
+    expect(qc.getQueryData(repositorySnapshotKey(otherViewer, 'r-snapshot', 7))).toEqual(publicOverview);
+  });
+}
 
 test('resetting a viewer selection forgets their access outcomes and cached data but keeps another viewer\'s', () => withWindow(() => {
   const qc = new QueryClient();

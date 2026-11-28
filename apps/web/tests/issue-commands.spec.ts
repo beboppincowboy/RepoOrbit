@@ -9,6 +9,7 @@ const fullActivity = { synchronized: true, message: '', archived: false, issues:
 function overview(over: Record<string, unknown> = {}) {
   return {
     fullName: 'ada/repo-1',
+    private: false,
     syncState: 'awaiting-sync',
     activity: fullActivity,
     openIssues: { value: 2, coverage: covered },
