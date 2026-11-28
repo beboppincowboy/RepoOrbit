@@ -87,8 +87,6 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 		default:
 			outcome = "other"
 		}
-	}
-	if resp != nil {
 		t.observeQuota(kind, resp.Header)
 	}
 	labels := []string{method, endpointFamily(req.Method, req.URL.Path), kind, outcome, platform.JobKind(req.Context())}
@@ -116,10 +114,10 @@ func (t *telemetryTransport) observeQuota(kind string, h http.Header) {
 }
 
 func endpointFamily(method, path string) string {
-	p := strings.Split(strings.Trim(path, "/"), "/")
 	if strings.HasPrefix(path, "/login/oauth/") {
 		return "oauth"
 	}
+	p := strings.Split(strings.Trim(path, "/"), "/")
 	if p[0] == "user" {
 		return "user_listings"
 	}
