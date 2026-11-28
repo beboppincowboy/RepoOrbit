@@ -17,7 +17,7 @@ const fits = (page: Page) => page.getByRole('main').evaluate(el => el.scrollHeig
 
 export function overview(over: Record<string, unknown> = {}) {
   return {
-    fullName: 'ada/repo-1', syncState: 'awaiting-sync', activity: activity(),
+    fullName: 'ada/repo-1', private: false, syncState: 'awaiting-sync', activity: activity(),
     openIssues: { value: 12, coverage: covered }, staleOpenIssues: { value: 3, coverage: covered },
     pullRequestsMerged: { value: 7, coverage: covered },
     firstResponseTime: { seconds: null, sampleSize: null, coverage: missing('children_incomplete') },
@@ -212,6 +212,101 @@ test('polling shows a frozen snapshot during a temporary outage and clears it af
   await expect(page.locator('[data-sync-state="synced"]')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText(/Showing saved data from/)).toHaveCount(0);
   await expect(metrics).toBeVisible();
+});
+
+for (const { isPrivate, limited } of [
+  { isPrivate: false, limited: true },
+  { isPrivate: true, limited: true },
+  { isPrivate: true, limited: false },
+]) {
+  const failure = limited ? 'a rate-limited access check' : 'an outage';
+  test(`${isPrivate ? 'private' : 'public'} overview fallback during ${failure}`, async ({ page }) => {
+    await mockWorkspace(page, () => overview({ private: isPrivate }));
+    await page.goto('/workspace/1');
+    const metrics = page.getByRole('region', { name: 'Repository metrics' });
+    await expect(metrics).toBeVisible();
+
+    await page.route('**/api/repositories/1/activity/refresh', route => route.fulfill({ status: 202, json: { state: 'accepted' } }));
+    await page.route('**/graphql', route => {
+      if (!route.request().postDataJSON().query.startsWith('query RepositoryOverview')) return route.fallback();
+      if (!limited) return route.fulfill({ status: 503 });
+      const retryAt = new Date(Date.now() + 60_000).toISOString();
+      return route.fulfill({ json: {
+        data: { repositoryOverview: null },
+        errors: [{ message: 'access', extensions: { code: 'ACCESS_UNVERIFIED', retryAt } }],
+      } });
+    });
+    await page.getByRole('button', { name: 'Sync details' }).click();
+    await page.getByRole('button', { name: 'Refresh activity' }).click();
+
+    const snapshot = page.getByText(/Showing saved data from/);
+    if (isPrivate) {
+      await expect(page.getByRole('alert')).toContainText(limited ? 'GitHub limited access checks' : 'Repository analytics are unavailable');
+      await expect(snapshot).toHaveCount(0);
+      await expect(metrics).toHaveCount(0);
+    } else {
+      await expect(snapshot).toBeVisible();
+      await expect(metrics).toBeVisible();
+    }
+  });
+}
+
+test('privatization removes earlier windows and keeps private metrics out of the next window while it loads', async ({ page }) => {
+  await mockWorkspace(page, () => overview());
+  await page.goto('/workspace/1?days=7');
+  const metrics = page.getByRole('region', { name: 'Repository metrics' });
+  await expect(metrics).toBeVisible();
+
+  let finishOutage!: () => void;
+  const pending = new Promise<void>(resolve => { finishOutage = resolve; });
+  await page.route('**/graphql', async route => {
+    const { query, variables } = route.request().postDataJSON();
+    if (!query.startsWith('query RepositoryOverview')) return route.fallback();
+    if (variables.days === 30) return route.fulfill({ json: { data: { repositoryOverview: overview({ private: true, fullName: 'ada/now-private' }) } } });
+    await pending;
+    return route.fulfill({ status: 503 });
+  });
+  await page.getByRole('link', { name: '30d', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'now-private' })).toBeVisible();
+  await expect(metrics).toBeVisible();
+
+  try {
+    await page.getByRole('link', { name: '7d', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Loading repository data' })).toBeVisible();
+    await expect(metrics).toHaveCount(0);
+  } finally {
+    finishOutage();
+  }
+  await expect(page.getByRole('alert')).toContainText('Repository analytics are unavailable');
+  await expect(page.getByText(/Showing saved data from/)).toHaveCount(0);
+});
+
+test('a private Overview removes its saved sidebar link while the selected list is unavailable', async ({ page }) => {
+  await mockWorkspace(page, () => overview());
+  await page.goto('/workspace/1');
+  await expect(page.getByRole('region', { name: 'Repository metrics' })).toBeVisible();
+
+  let overviewRecovered = false;
+  await page.route('**/graphql', route => {
+    const query = String(route.request().postDataJSON().query);
+    if (query.startsWith('query SelectedRepositories')) return route.fulfill({ status: 503 });
+    if (!query.startsWith('query RepositoryOverview')) return route.fallback();
+    if (!overviewRecovered) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: { data: { repositoryOverview: overview({ private: true }) } } });
+  });
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+  });
+
+  const savedLink = page.getByRole('navigation', { name: 'Primary' }).getByTitle('ada/repo-1 · Saved data');
+  const snapshot = page.getByRole('status').filter({ hasText: 'Showing saved data from' });
+  await expect(savedLink).toBeVisible();
+  overviewRecovered = true;
+  await snapshot.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(snapshot).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Repository metrics' })).toBeVisible();
+  await expect(savedLink).toHaveCount(0);
 });
 
 test('the header pill opens the full sync status with Refresh activity', async ({ page }) => {

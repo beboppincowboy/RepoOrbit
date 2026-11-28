@@ -247,6 +247,7 @@ func TestEvidenceViewerAuthorizationAndFence(t *testing.T) {
 		t.Fatalf("other viewer saw evidence: %s", got)
 	}
 	overviewQuery := fmt.Sprintf(`{ repositoryOverview(id:"%d", days:7) {
+	  private
 	  openPullRequests { value coverage { covered } }
 	  releasesPublished { value coverage { covered } }
 	  firstReviewTime { sampleSize coverage { reason } }
@@ -258,7 +259,7 @@ func TestEvidenceViewerAuthorizationAndFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = run(alice, overviewQuery)
-	for _, want := range []string{`"openPullRequests":{"value":2,"coverage":{"covered":true}}`, `"releasesPublished":{"value":0`, `"sampleSize":null`, "children_incomplete"} {
+	for _, want := range []string{`"private":true`, `"openPullRequests":{"value":2,"coverage":{"covered":true}}`, `"releasesPublished":{"value":0`, `"sampleSize":null`, "children_incomplete"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("authorized overview missing %s: %s", want, got)
 		}
@@ -725,7 +726,7 @@ func TestOverviewGuardedReadsAndEdges(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO selections (user_id, repository_id, source, selected_at, follow_suspended_at) VALUES ($1, $2, 'starred', now(), now())`, aliceID, pub); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(alice, fmt.Sprintf(`{ repositoryOverview(id: "%d", days: 7) { fullName } }`, pub)); !strings.Contains(got, `"fullName":"carol/suspended-star"`) || strings.Contains(got, `"errors"`) {
+	if got := run(alice, fmt.Sprintf(`{ repositoryOverview(id: "%d", days: 7) { fullName private } }`, pub)); !strings.Contains(got, `"fullName":"carol/suspended-star"`) || !strings.Contains(got, `"private":false`) || strings.Contains(got, `"errors"`) {
 		t.Fatalf("suspended-follow repositoryOverview: %s", got)
 	}
 	if got := run(alice, crossQ); !strings.Contains(got, `"repositoriesSyncing":2`) || strings.Contains(got, `"errors"`) {

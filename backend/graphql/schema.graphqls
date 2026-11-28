@@ -58,6 +58,7 @@ type MetricDailyPoint { day: Time!, issuesOpened: Int64, issuesClosed: Int64, pu
 
 type RepositoryOverview {
   fullName: String!
+  private: Boolean!
   syncState: String!
   activity: ActivityStatus!
   days: Int!

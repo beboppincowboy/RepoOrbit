@@ -9,7 +9,7 @@ const issuePage = (id: string) => ({
 });
 const unknown = { value: null, coverage: { covered: false, reason: 'not_synchronized', through: null } };
 const repositoryOverview = (id: string) => ({
-  fullName: `ada/repo-${id}`, syncState: 'awaiting-sync', activity: { ...quietActivity, archived: false },
+  fullName: `ada/repo-${id}`, private: false, syncState: 'awaiting-sync', activity: { ...quietActivity, archived: false },
   openIssues: unknown, staleOpenIssues: unknown, pullRequestsMerged: unknown,
   firstResponseTime: { seconds: null, sampleSize: null, coverage: unknown.coverage }, mergeTime: { seconds: null, sampleSize: null, coverage: unknown.coverage },
   issuesWithoutResponse: { value: null }, eventsCoveredFrom: null, windowStart: '2026-10-19T00:00:00Z',

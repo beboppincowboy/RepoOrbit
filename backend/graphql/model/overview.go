@@ -6,6 +6,7 @@ import "github.com/repoorbit/repoorbit/backend/internal/analytics"
 type RepositoryOverview struct {
 	*analytics.Overview
 	FullName  string
+	Private   bool
 	SyncState string
 	Activity  *ActivityStatus
 }
