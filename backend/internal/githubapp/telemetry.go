@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ type telemetryTransport struct {
 	requests    *prometheus.CounterVec
 	duration    *prometheus.HistogramVec
 	rateLimited *prometheus.CounterVec
+	quota       *prometheus.HistogramVec
 }
 
 // NewTelemetry wraps a transport and registers bounded GitHub request metrics.
@@ -43,7 +45,10 @@ func NewTelemetry(reg prometheus.Registerer, base http.RoundTripper) http.RoundT
 		duration:    prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "repoorbit_github_request_duration_seconds", Help: "GitHub HTTP request duration."}, labels),
 		rateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_github_rate_limited_total", Help: "GitHub rate-limited responses."}, labels),
 	}
-	reg.MustRegister(t.requests, t.duration, t.rateLimited)
+	// A distribution, because every user and installation has its own limit and none may be named in a label.
+	t.quota = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "repoorbit_github_quota_remaining_ratio", Help: "Share of the rate limit left after each GitHub response.",
+		Buckets: []float64{0, 0.01, 0.1, 0.25, 0.5, 0.75, 1}}, []string{"credential_kind", "resource"})
+	reg.MustRegister(t.requests, t.duration, t.rateLimited, t.quota)
 	return t
 }
 
@@ -83,6 +88,9 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 			outcome = "other"
 		}
 	}
+	if resp != nil {
+		t.observeQuota(kind, resp.Header)
+	}
 	labels := []string{method, endpointFamily(req.Method, req.URL.Path), kind, outcome, platform.JobKind(req.Context())}
 	t.requests.WithLabelValues(labels...).Inc()
 	t.duration.WithLabelValues(labels...).Observe(time.Since(start).Seconds())
@@ -90,6 +98,21 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 		t.rateLimited.WithLabelValues(labels...).Inc()
 	}
 	return resp, err
+}
+
+func (t *telemetryTransport) observeQuota(kind string, h http.Header) {
+	remaining, remainingErr := strconv.ParseFloat(h.Get("X-RateLimit-Remaining"), 64)
+	limit, limitErr := strconv.ParseFloat(h.Get("X-RateLimit-Limit"), 64)
+	if remainingErr != nil || limitErr != nil || !(limit > 0 && remaining >= 0 && remaining <= limit) {
+		return
+	}
+	resource := h.Get("X-RateLimit-Resource")
+	switch resource {
+	case "core", "search", "graphql":
+	default:
+		resource = "other"
+	}
+	t.quota.WithLabelValues(kind, resource).Observe(remaining / limit)
 }
 
 func endpointFamily(method, path string) string {

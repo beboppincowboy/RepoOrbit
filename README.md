@@ -73,6 +73,8 @@ Outside Compose, set `METRICS_ADDR` to enable the API's separate listener; leave
 
 To find what slows ingestion, group `repoorbit_github_requests_total` by `job_kind` and `endpoint_family` (`job_kind="none"` is work outside a job), and compare the `_count` and `_sum` of `repoorbit_jobs_defer_delay_seconds` by `reason`: how often jobs were put off and for how long they asked to wait. `continue` is normal pagination.
 
+`repoorbit_github_quota_remaining_ratio` is the share of a rate limit left after each response, by credential type; observations in the low buckets mean some credential is close to its limit. The worker also reports sync coverage and lag for selected repositories: `repoorbit_sync_streams` (by resource, state and last failure), `repoorbit_sync_streams_never_succeeded`, `repoorbit_sync_oldest_success_age_seconds` and `repoorbit_sync_pending_children`.
+
 For ingestion planning, scrape both processes and compare GitHub request rates by `endpoint_family` and `credential_kind`, including `403_ratelimit` and `429` outcomes. The ingestion plan requires seven days of live observations after the relevant changes before deciding whether to enable adaptive cadence; a missing series is not evidence of zero quota consumption elsewhere.
 
 ### Connect GitHub

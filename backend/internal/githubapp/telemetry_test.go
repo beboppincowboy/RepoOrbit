@@ -157,3 +157,44 @@ func TestSecondaryRateLimitPreservesResponseBody(t *testing.T) {
 		t.Fatalf("got %d rate-limit series", n)
 	}
 }
+
+func TestQuotaRatioIgnoresUnusableHeadersAndBoundsResource(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	var headers http.Header
+	transport := NewTelemetry(reg, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: headers, Body: http.NoBody}, nil
+	}))
+	for _, h := range [][3]string{{"50", "5000", "core"}, {"1", "10", "secret"}, {"", "5000", "core"}, {"5", "0", "core"}, {"NaN", "10", "core"}} {
+		headers = http.Header{}
+		headers.Set("X-RateLimit-Remaining", h[0])
+		headers.Set("X-RateLimit-Limit", h[1])
+		headers.Set("X-RateLimit-Resource", h[2])
+		req, _ := http.NewRequestWithContext(WithCredentialContext(context.Background(), "user", 1), "GET", "https://example.test/user", nil)
+		if _, err := transport.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "repoorbit_github_quota_remaining_ratio" {
+			continue
+		}
+		for _, metric := range family.Metric {
+			for _, label := range metric.Label {
+				if label.GetName() == "resource" {
+					if metric.Histogram.GetSampleCount() != 1 {
+						t.Fatalf("samples = %d", metric.Histogram.GetSampleCount())
+					}
+					got[label.GetValue()] = metric.Histogram.GetSampleSum()
+				}
+			}
+		}
+	}
+	if len(got) != 2 || got["core"] != 0.01 || got["other"] != 0.1 {
+		t.Fatalf("ratios = %v", got)
+	}
+}
