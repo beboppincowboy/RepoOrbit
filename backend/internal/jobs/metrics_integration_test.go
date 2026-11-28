@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 func TestQueueMetricsScrape(t *testing.T) {
@@ -57,7 +59,7 @@ func TestExecuteLogsAndCountsTheRecordedOutcome(t *testing.T) {
 		{"retry", "retry", 1, func() error { return fail }},
 		{"exhausted", "dead", maxAttempts, func() error { return fail }},
 		{"permanent", "dead", 1, func() error { return Permanent(fail) }},
-		{"defer", "defer", 1, func() error { return &Defer{RetryAt: e.clk.Now().Add(time.Hour)} }},
+		{"defer", "defer", 1, func() error { return &Defer{RetryAt: e.clk.Now().Add(time.Hour), Reason: "rate limited"} }},
 		{"pause", "pause", 1, func() error { return &Pause{} }},
 		{"stolen", "lease_lost", 1, func() error {
 			_, err := e.pool.Exec(ctx, `UPDATE jobs SET generation = generation + 1 WHERE key = 'stolen'`)
@@ -66,7 +68,12 @@ func TestExecuteLogsAndCountsTheRecordedOutcome(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		e.w.Register(kind, func(context.Context, Job, ClaimFence) error { return tc.handle() })
+		e.w.Register(kind, func(ctx context.Context, _ Job, _ ClaimFence) error {
+			if got := platform.JobKind(ctx); got != string(kind) {
+				t.Errorf("handler context job kind = %q", got)
+			}
+			return tc.handle()
+		})
 		e.enqueue(tc.key)
 		_, err := e.pool.Exec(ctx, `UPDATE jobs SET attempts = $1 WHERE key = $2`, tc.attempt-1, tc.key)
 		e.must(err)
@@ -85,6 +92,18 @@ func TestExecuteLogsAndCountsTheRecordedOutcome(t *testing.T) {
 		if got := testutil.ToFloat64(e.w.Metrics.outcomes.WithLabelValues(string(kind), outcome)); got != want {
 			t.Errorf("%s outcomes = %v, want %v", outcome, got, want)
 		}
+	}
+	wantDelay := `# HELP repoorbit_jobs_defer_delay_seconds Delay requested by deferred jobs, by reason.
+# TYPE repoorbit_jobs_defer_delay_seconds histogram
+`
+	for _, le := range []string{"0", "5", "30", "60", "300", "900"} {
+		wantDelay += `repoorbit_jobs_defer_delay_seconds_bucket{kind="` + string(kind) + `",reason="rate_limited",le="` + le + `"} 0` + "\n"
+	}
+	for _, line := range []string{`_bucket{kind="K",reason="rate_limited",le="3600"} 1`, `_bucket{kind="K",reason="rate_limited",le="+Inf"} 1`, `_sum{kind="K",reason="rate_limited"} 3600`, `_count{kind="K",reason="rate_limited"} 1`} {
+		wantDelay += "repoorbit_jobs_defer_delay_seconds" + strings.ReplaceAll(line, "K", string(kind)) + "\n"
+	}
+	if err := testutil.CollectAndCompare(e.w.Metrics.deferDelay, strings.NewReader(wantDelay)); err != nil {
+		t.Error(err)
 	}
 	if got := testutil.ToFloat64(e.w.Metrics.claims.WithLabelValues(string(kind))); got != float64(len(cases)) {
 		t.Errorf("claims = %v", got)

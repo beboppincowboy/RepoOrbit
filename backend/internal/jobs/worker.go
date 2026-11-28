@@ -129,7 +129,7 @@ func (w *Worker) runOnce(ctx context.Context) (bool, error) {
 // generation and lease, so a worker that lost its claim changes nothing. hard is cancelled to force shutdown.
 func (w *Worker) execute(hard context.Context, j Job) {
 	started := w.now()
-	jctx, cancel := context.WithCancelCause(hard)
+	jctx, cancel := context.WithCancelCause(platform.WithJobKind(hard, metricKind(j.Kind)))
 	defer cancel(nil)
 	stop := make(chan struct{})
 	var hb sync.WaitGroup
@@ -166,7 +166,14 @@ func (w *Worker) execute(hard context.Context, j Job) {
 	}
 	duration := w.now().Sub(started)
 	w.Metrics.finish(j.Kind, outcome, duration)
-	slog.Info("job executed", "kind", metricKind(j.Kind), "attempt", j.Attempt, "duration_seconds", duration.Seconds(), "outcome", outcome)
+	fields := []any{"kind", metricKind(j.Kind), "attempt", j.Attempt, "duration_seconds", duration.Seconds(), "outcome", outcome}
+	var d *Defer
+	if outcome == "defer" && errors.As(err, &d) {
+		why, delay := deferReason(d.Reason), max(0, d.RetryAt.Sub(w.now()))
+		w.Metrics.deferred(j.Kind, why, delay)
+		fields = append(fields, "reason", why, "delay_seconds", delay.Seconds())
+	}
+	slog.Info("job executed", fields...)
 }
 
 // metricKind bounds a job kind for log fields and metric labels.
@@ -180,6 +187,19 @@ func metricKind(kind Kind) string {
 		return "other"
 	}
 }
+
+// deferReason bounds a handler's defer reason for log fields and metric labels.
+func deferReason(reason string) string {
+	switch reason {
+	case "continue", "rate_limited", "access_changed", "access_unverified", "upstream_error", "visibility_changed":
+		return reason
+	case "rate limited": // the star reconciliation spells it with a space
+		return "rate_limited"
+	default:
+		return "other"
+	}
+}
+
 func (w *Worker) call(ctx context.Context, j Job) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
