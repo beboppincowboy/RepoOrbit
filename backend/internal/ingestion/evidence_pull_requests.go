@@ -58,7 +58,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 	}
 	started := d.Clock.Now()
 	skipped := false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(token string, repo githubapp.Repo) (any, error) {
+	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
 		if pullRequestsDisabled(repo) {
 			return pullRequestPage{disabled: true}, nil
 		}

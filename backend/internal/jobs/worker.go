@@ -77,6 +77,7 @@ func (w *Worker) claim(ctx context.Context) (Job, bool, error) {
 	if err != nil {
 		return Job{}, false, err
 	}
+	w.Metrics.claim(Kind(r.Kind))
 	return Job{ID: r.ID, Kind: Kind(r.Kind), Key: r.Key, Generation: r.Generation, Attempt: int(r.Attempts) + 1}, true, nil
 }
 
@@ -164,6 +165,7 @@ func (w *Worker) execute(hard context.Context, j Job) {
 		slog.Error("job outcome not recorded", "kind", metricKind(j.Kind), "error_class", platform.ErrorClass(ferr))
 	}
 	duration := w.now().Sub(started)
+	w.Metrics.finish(j.Kind, outcome, duration)
 	slog.Info("job executed", "kind", metricKind(j.Kind), "attempt", j.Attempt, "duration_seconds", duration.Seconds(), "outcome", outcome)
 }
 

@@ -150,7 +150,7 @@ func (d *Deps) RefreshMetadata(ctx context.Context, job jobs.Job, fence jobs.Cla
 				continue
 			}
 		}
-		fetched, err := d.GitHub.FetchRepo(ctx, token, repoID)
+		fetched, err := d.GitHub.FetchRepo(githubapp.WithCredentialContext(ctx, "user", uid), token, repoID)
 		var apiErr *githubapp.APIError
 		switch {
 		case errors.As(err, &apiErr) && apiErr.Unauthorized():
@@ -288,7 +288,7 @@ func (d *Deps) checkActivityAccess(ctx context.Context, uid, repoID int64, token
 	if !ok {
 		return d.Access.CheckOne(ctx, uid, repoID, true)
 	}
-	repo, err := client.FetchRepo(ctx, token, repoID)
+	repo, err := client.FetchRepo(githubapp.WithCredentialContext(ctx, "user", uid), token, repoID)
 	var api *githubapp.APIError
 	switch {
 	case errors.As(err, &api) && api.Unauthorized():

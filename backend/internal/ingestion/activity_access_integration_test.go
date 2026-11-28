@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp/fake"
 	"github.com/repoorbit/repoorbit/backend/internal/ingestion"
@@ -34,6 +35,8 @@ func TestSyncIssuesChecksInstallationAccessAroundEachPage(t *testing.T) {
 	e.gh.AppPublicKey = &key.PublicKey
 	e.deps.AppKey = key
 	e.deps.InstallationCredentials = githubapp.NewInstallationCredentials(e.ghc, key)
+	reg := prometheus.NewRegistry()
+	e.ghc.HTTP.Transport = githubapp.NewTelemetry(reg, e.ghc.HTTP.Transport)
 	tx, err := e.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +53,29 @@ func TestSyncIssuesChecksInstallationAccessAroundEachPage(t *testing.T) {
 		err := e.deps.SyncIssues(ctx, job, txFence{pool: e.pool})
 		if deferJob, ok := err.(*jobs.Defer); !ok || deferJob.Reason != "continue" {
 			t.Fatalf("sync did not advance: %v", err)
+		}
+	}
+	// The shared helpers carry the caller's credential: pages use the installation, access checks the user.
+	kinds := map[string]string{}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "repoorbit_github_requests_total" {
+			continue
+		}
+		for _, metric := range family.Metric {
+			labels := map[string]string{}
+			for _, l := range metric.Label {
+				labels[l.GetName()] = l.GetValue()
+			}
+			kinds[labels["endpoint_family"]] += labels["credential_kind"] + " "
+		}
+	}
+	for endpoint, want := range map[string]string{"issues": "installation ", "repo_meta": "user ", "app_installations": "app_jwt ", "app_tokens": "app_jwt "} {
+		if kinds[endpoint] != want {
+			t.Errorf("%s credential kinds = %q, want %q", endpoint, kinds[endpoint], want)
 		}
 	}
 	e.ghc.HTTP.Transport = afterActivityFetch{after: func() { e.gh.Uninstall(9) }}

@@ -102,8 +102,9 @@ func Permanent(err error) error { return permanent{err} }
 
 // Worker claims and runs jobs: 2 concurrent, 60s lease, 20s heartbeat, 5min max per attempt.
 type Worker struct {
-	Pool  *pgxpool.Pool
-	Clock Clock
+	Pool    *pgxpool.Pool
+	Clock   Clock
+	Metrics *Metrics
 	// Zero values use the documented defaults (2, 60s, 20s, 5min, 1s, 30s).
 	Concurrency   int
 	Lease         time.Duration

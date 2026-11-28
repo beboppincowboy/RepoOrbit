@@ -16,7 +16,7 @@ import (
 )
 
 // withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing.
-func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(string, githubapp.Repo) (any, error), commit func(pgx.Tx, any) error) error {
+func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (any, error), commit func(pgx.Tx, any) error) error {
 	q := db.New(d.Pool)
 	repo, err := q.GetSyncRepository(ctx, repoID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && repo.IsDemo) {
@@ -104,7 +104,11 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 			}
 			return true, &jobs.Defer{RetryAt: d.Clock.Now().Add(raceRetry), Reason: CodeAccessMoved}
 		}
-		data, err := fetch(fetchToken, before.Repo)
+		kind, credentialID := "user", uid
+		if d.InstallationCredentials != nil && installation != 0 {
+			kind, credentialID = "installation", installation
+		}
+		data, err := fetch(githubapp.WithCredentialContext(ctx, kind, credentialID), fetchToken, before.Repo)
 		if err != nil && fetchToken != token {
 			var api *githubapp.APIError
 			if errors.As(err, &api) && api.Unauthorized() {

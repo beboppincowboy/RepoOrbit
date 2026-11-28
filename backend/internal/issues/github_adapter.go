@@ -56,7 +56,7 @@ func (g githubGateway) issue(fullName string, issue githubapp.Issue) application
 }
 
 func (g githubGateway) FetchIssue(ctx context.Context, token, fullName string, number int64) (application.Issue, error) {
-	issue, err := g.c.FetchIssue(ctx, token, fullName, number)
+	issue, err := g.c.FetchIssue(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number)
 	if err != nil {
 		return application.Issue{}, remoteError(err)
 	}
@@ -64,7 +64,7 @@ func (g githubGateway) FetchIssue(ctx context.Context, token, fullName string, n
 }
 
 func (g githubGateway) CreateIssue(ctx context.Context, token, fullName string, d domain.CreateDraft) (application.Issue, error) {
-	issue, err := g.c.CreateIssue(ctx, token, fullName, githubapp.NewIssue{Title: d.Title, Body: d.Body, Labels: d.Labels, Assignees: d.Assignees})
+	issue, err := g.c.CreateIssue(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, githubapp.NewIssue{Title: d.Title, Body: d.Body, Labels: d.Labels, Assignees: d.Assignees})
 	if err != nil {
 		return application.Issue{}, remoteError(err)
 	}
@@ -72,35 +72,35 @@ func (g githubGateway) CreateIssue(ctx context.Context, token, fullName string, 
 }
 
 func (g githubGateway) SetIssueState(ctx context.Context, token, fullName string, number int64, state string) error {
-	return remoteError(g.c.SetIssueState(ctx, token, fullName, number, state))
+	return remoteError(g.c.SetIssueState(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number, state))
 }
 
 func (g githubGateway) AddLabels(ctx context.Context, token, fullName string, number int64, names []string) error {
-	return remoteError(g.c.AddLabels(ctx, token, fullName, number, names))
+	return remoteError(g.c.AddLabels(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number, names))
 }
 
 func (g githubGateway) RemoveLabel(ctx context.Context, token, fullName string, number int64, name string) error {
-	return remoteError(g.c.RemoveLabel(ctx, token, fullName, number, name))
+	return remoteError(g.c.RemoveLabel(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number, name))
 }
 
 func (g githubGateway) AddAssignees(ctx context.Context, token, fullName string, number int64, logins []string) error {
-	return remoteError(g.c.AddAssignees(ctx, token, fullName, number, logins))
+	return remoteError(g.c.AddAssignees(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number, logins))
 }
 
 func (g githubGateway) RemoveAssignees(ctx context.Context, token, fullName string, number int64, logins []string) error {
-	return remoteError(g.c.RemoveAssignees(ctx, token, fullName, number, logins))
+	return remoteError(g.c.RemoveAssignees(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, number, logins))
 }
 
 func (g githubGateway) IsAssignable(ctx context.Context, token, fullName, login string) (bool, error) {
-	ok, err := g.c.IsAssignable(ctx, token, fullName, login)
+	ok, err := g.c.IsAssignable(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, login)
 	return ok, remoteError(err)
 }
 
 func (g githubGateway) CreateLabel(ctx context.Context, token, fullName, name, color string) error {
-	return remoteError(g.c.CreateLabel(ctx, token, fullName, name, color))
+	return remoteError(g.c.CreateLabel(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, name, color))
 }
 
 func (g githubGateway) LabelExists(ctx context.Context, token, fullName, name string) (bool, error) {
-	ok, err := g.c.LabelExists(ctx, token, fullName, name)
+	ok, err := g.c.LabelExists(githubapp.WithCredentialContext(ctx, "user", 0), token, fullName, name)
 	return ok, remoteError(err)
 }

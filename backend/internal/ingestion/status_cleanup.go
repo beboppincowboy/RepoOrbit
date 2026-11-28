@@ -127,7 +127,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 	}
 	// The stored name may be stale (a rename or transfer): read the repository by ID, so every write below goes to this
 	// repository's live name.
-	repo, err := client.FetchRepo(ctx, token, repoID)
+	repo, err := client.FetchRepo(githubapp.WithCredentialContext(ctx, "installation", installation), token, repoID)
 	var api *githubapp.APIError
 	if errors.As(err, &api) && api.NotFound() {
 		return nil
@@ -152,7 +152,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 	}
 	unresolved, progressed := false, false
 	for _, c := range candidates {
-		issue, err := client.FetchIssue(ctx, token, fullName, c.Number)
+		issue, err := client.FetchIssue(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number)
 		if errors.As(err, &api) && (api.NotFound() || api.Status == http.StatusGone) {
 			continue // missing or deleted; a deletion webhook or the next sync removes it
 		}
@@ -196,7 +196,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 			if err != nil {
 				return err
 			}
-			removeErr := client.RemoveLabel(ctx, token, fullName, c.Number, label)
+			removeErr := client.RemoveLabel(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number, label)
 			if errors.As(removeErr, &api) && api.RateLimited() {
 				// Stop the batch for the cooldown; this removal stays unknown and a later run resolves it.
 				return d.githubError(installation, token, removeErr)
@@ -204,7 +204,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 			removals = append(removals, removal{opID, label, removeErr})
 		}
 		if len(labels) > 0 {
-			if issue, err = client.FetchIssue(ctx, token, fullName, c.Number); err != nil {
+			if issue, err = client.FetchIssue(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number); err != nil {
 				// The removals stay unknown; a later run finds the labels gone (or removes them again) and resolves them.
 				return d.githubError(installation, token, err)
 			}

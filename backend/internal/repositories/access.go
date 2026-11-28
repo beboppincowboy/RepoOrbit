@@ -177,7 +177,7 @@ func (s *Service) CheckOne(ctx context.Context, userID, id int64, fresh bool) De
 
 // lookupOne asks GitHub about one repository that is not in the visible set.
 func (s *Service) lookupOne(ctx context.Context, userID int64, token string, set *visibleSet, id int64) Decision {
-	r, err := s.GitHub.FetchRepo(ctx, token, id)
+	r, err := s.GitHub.FetchRepo(githubapp.WithCredentialContext(ctx, "user", userID), token, id)
 	var apiErr *githubapp.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.Unauthorized():

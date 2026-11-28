@@ -72,3 +72,8 @@ WHERE id = $1 AND generation = $2 AND state = 'running' AND lease_until > sqlc.a
 -- name: KillJob :execrows
 UPDATE jobs SET state = 'dead', lease_until = NULL, last_error = sqlc.arg(reason), updated_at = now()
 WHERE id = $1 AND generation = $2 AND state = 'running' AND lease_until > sqlc.arg(now);
+
+-- name: QueueMetrics :many
+SELECT state, count(*)::bigint AS depth,
+       COALESCE(EXTRACT(EPOCH FROM (now() - min(run_at) FILTER (WHERE state = 'queued'))), 0)::double precision AS oldest_age_seconds
+FROM jobs GROUP BY state;

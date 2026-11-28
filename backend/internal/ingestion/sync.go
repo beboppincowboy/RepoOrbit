@@ -74,7 +74,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 	var links map[int64][]githubapp.IssuePRLink
 	var next string
 	committed := false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(token string, repo githubapp.Repo) (any, error) {
+	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
 		scanTime = d.Clock.Now()
 		var err error
 		items, next, err = fetcher.FetchIssuesCursor(ctx, token, repo.FullName, cursor)

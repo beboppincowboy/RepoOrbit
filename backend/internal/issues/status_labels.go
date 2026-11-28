@@ -36,7 +36,9 @@ func (s *Service) enableStatusLabels(w http.ResponseWriter, r *http.Request) {
 		http.Error(sw, idempotencyKeyRequired, http.StatusBadRequest)
 		return
 	}
-	s.writeResult(w, s.commands().EnableStatusLabels(r.Context(), application.EnableStatusLabelsInput{UserID: userID, RepoID: repoID, Key: key}))
+	res := s.commands().EnableStatusLabels(r.Context(), application.EnableStatusLabelsInput{UserID: userID, RepoID: repoID, Key: key})
+	s.Metrics.record("status_labels_enable", res)
+	s.writeResult(w, res)
 }
 
 // disableStatusLabels answers DELETE /api/repositories/{id}/status-labels with 204: it parses the request, runs
@@ -49,5 +51,7 @@ func (s *Service) disableStatusLabels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	s.writeResult(w, s.commands().DisableStatusLabels(r.Context(), userID, repoID))
+	res := s.commands().DisableStatusLabels(r.Context(), userID, repoID)
+	s.Metrics.record("status_labels_disable", res)
+	s.writeResult(w, res)
 }
