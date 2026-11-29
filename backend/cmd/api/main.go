@@ -81,7 +81,7 @@ func main() {
 		api := http.NewServeMux()
 		api.Handle("/api/", repos.Routes())
 		(&issues.Service{Pool: pool, Queries: queries, GitHub: gh, Access: repos, GitHubURL: cfg.GitHubURL, Metrics: issues.NewMetrics(registry)}).Register(api)
-		resolver.RepoAccess, repoAPI = repos, authHandler.Protect(platform.CaptureRoute(api))
+		resolver.RepoAccess, repoAPI = repos, platform.MatchRoute(api, authHandler.Protect(platform.CaptureRoute(api)))
 	}
 	router := chi.NewRouter()
 	router.Use(platform.DiscardRequestID, middleware.RequestID, platform.AccessLog(observeHTTP))
