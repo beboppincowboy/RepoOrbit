@@ -211,14 +211,14 @@ func StartScheduler(ctx context.Context, d SchedulerDeps) <-chan struct{} {
 
 func (d SchedulerDeps) pollMetadata(ctx context.Context, now time.Time) error {
 	return db.InTx(ctx, d.Pool, func(tx pgx.Tx) error {
-		if err := accessfence.InvalidateAccess(ctx, tx, accessfence.ScopeGlobal, 0); err != nil {
-			return err
-		}
 		ids, err := db.New(tx).ListFollowedRepositoryIDs(ctx)
 		if err != nil {
 			return err
 		}
-		return d.enqueueAndResume(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey, ids, now, MetadataPollInterval)
+		if err := d.enqueueAndResume(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey, ids, now, MetadataPollInterval); err != nil {
+			return err
+		}
+		return accessfence.InvalidateAccess(ctx, tx, accessfence.ScopeGlobal, 0)
 	})
 }
 
