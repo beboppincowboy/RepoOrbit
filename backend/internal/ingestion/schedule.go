@@ -1,14 +1,16 @@
 // Package ingestion owns repository synchronization: scheduling shared metadata refreshes and running them
-// with an eligible selecting user's credential. It imports no issue or activity data (activity ingestion does not exist yet).
+// with an eligible selecting user's credential, including issue and activity ingestion.
 package ingestion
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
@@ -28,30 +30,29 @@ const reviewRescanAge = 24 * time.Hour
 // not children: they sync as one repository-wide stream. On a refresh pass, a finished history is reopened only when
 // the pull request changed after its last converged scan began, or that scan is older than reviewRescanAge.
 func registerReviewChild(ctx context.Context, tx pgx.Tx, repoID, parentID, number int64, updatedAt time.Time, refreshCompleted bool, now time.Time) error {
-	result, err := tx.Exec(ctx, `INSERT INTO activity_children(repository_id,resource,parent_id,parent_number) VALUES($1,'reviews',$2,$3)
-		ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET parent_number=EXCLUDED.parent_number, cursor='', complete=false, generation=activity_children.generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
-		WHERE (activity_children.complete AND $4 AND (activity_children.watermark IS NULL OR activity_children.watermark < $5 OR activity_children.watermark < $6))
-			OR activity_children.parent_number <> EXCLUDED.parent_number`, repoID, parentID, number, refreshCompleted, updatedAt, now.Add(-reviewRescanAge))
-	if err != nil {
+	q := db.New(tx)
+	params := db.ReviewChildNeedsRegistrationParams{RepositoryID: repoID, ParentID: parentID, ParentNumber: number, RefreshCompleted: refreshCompleted, UpdatedAt: pgtype.Timestamptz{Time: updatedAt, Valid: true}, RescanBefore: pgtype.Timestamptz{Time: now.Add(-reviewRescanAge), Valid: true}}
+	needed, err := q.ReviewChildNeedsRegistration(ctx, params)
+	if err != nil || !needed {
 		return err
 	}
-	if result.RowsAffected() == 0 {
-		return nil
+	if err = jobs.Enqueue(ctx, tx, jobs.KindActivityReviews, childKey(repoID, parentID), now); err != nil {
+		return err
 	}
-	return jobs.Enqueue(ctx, tx, jobs.KindActivityReviews, childKey(repoID, parentID), now)
+	return q.RegisterReviewChild(ctx, db.RegisterReviewChildParams(params))
 }
 
 // RequestMetadataRefresh enqueues a metadata refresh for repoID inside tx, only when the repository
 // has at least one active, follow-eligible selection (ordinary events never import
 // unselected repositories). Used by selection changes, webhooks and polls. A refresh requested while one
 // runs is retained by the queue as a follow-up; a dead one is not revived. Returns whether work was scheduled.
-func RequestMetadataRefresh(ctx context.Context, tx pgx.Tx, repoID int64) (bool, error) {
+func RequestMetadataRefresh(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time) (bool, error) {
 	q := db.New(tx)
 	ok, err := q.HasEligibleSelection(ctx, repoID)
 	if err != nil || !ok {
 		return false, err
 	}
-	if err := jobs.Enqueue(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey(repoID), time.Now()); err != nil {
+	if err := jobs.Enqueue(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey(repoID), now); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -63,33 +64,15 @@ func RequestActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time
 	if err != nil || !ok {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO activity_resources (repository_id, resource, boundary) VALUES ($1, 'issues', $2) ON CONFLICT DO NOTHING`, repoID, now.Add(-90*24*time.Hour)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO activity_resources (repository_id, resource, boundary) SELECT $1, 'pull_requests', boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues' ON CONFLICT DO NOTHING`, repoID); err != nil {
-		return err
-	}
-	for _, resource := range []string{"releases", "issue_events", "comments", "actions", "deployments"} {
-		if _, err := tx.Exec(ctx, `INSERT INTO activity_resources (repository_id, resource, boundary) SELECT $1, $2, boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues' ON CONFLICT DO NOTHING`, repoID, resource); err != nil {
-			return err
-		}
-	}
-	for _, kind := range eventStreamKinds {
-		if err := jobs.Enqueue(ctx, tx, kind, repoKey(repoID), now); err != nil {
-			return err
-		}
-	}
-	if err := jobs.Enqueue(ctx, tx, jobs.KindActivityIssues, repoKey(repoID), now); err != nil {
-		return err
-	}
-	return jobs.Enqueue(ctx, tx, jobs.KindActivityPullRequests, repoKey(repoID), now)
+	return prepareActivityResources(ctx, tx, repoID, allActivityResources, nil, now)
+
 }
 
 // ReconcileSelections schedules a refresh for every repository with an eligible active selection,
 // including selections made before durable scheduling existed. Safe to repeat (the queue coalesces).
 // Call at worker startup. Returns how many repositories were scheduled.
 // ponytail: one transaction for all repositories; chunk it if selections ever reach many thousands.
-func ReconcileSelections(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+func ReconcileSelections(ctx context.Context, pool *pgxpool.Pool, now time.Time) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -101,12 +84,12 @@ func ReconcileSelections(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		ok, err := RequestMetadataRefresh(ctx, tx, id)
+		ok, err := RequestMetadataRefresh(ctx, tx, id, now)
 		if err != nil {
 			return 0, err
 		}
 		if ok {
-			if err := RequestActivity(ctx, tx, id, time.Now()); err != nil {
+			if err := RequestActivity(ctx, tx, id, now); err != nil {
 				return 0, err
 			}
 			n++
@@ -125,12 +108,94 @@ const (
 	ActivityIneligible ActivityOutcome = "ineligible" // no eligible selection: nothing is scheduled
 )
 
-var activityParentKinds = []jobs.Kind{jobs.KindActivityIssues, jobs.KindActivityPullRequests, jobs.KindActivityReleases, jobs.KindActivityIssueEvents, jobs.KindActivityComments, jobs.KindActivityActions, jobs.KindActivityDeployments}
+var allActivityResources = []string{"actions", "comments", "deployments", "issue_events", "issues", "pull_requests", "releases"}
+var activityParentKinds = []jobs.Kind{jobs.KindActivityActions, jobs.KindActivityComments, jobs.KindActivityDeployments, jobs.KindActivityIssueEvents, jobs.KindActivityIssues, jobs.KindActivityPullRequests, jobs.KindActivityReleases}
+
+// prepareActivityResources locks jobs and checkpoints in a shared deterministic order.
+func prepareActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources, extraLocks []string, now time.Time) error {
+	resources = append([]string(nil), resources...)
+	slices.Sort(resources)
+	resources = slices.Compact(resources)
+	for _, resource := range resources {
+		if err := jobs.Enqueue(ctx, tx, jobs.Kind("activity_"+resource), repoKey(repoID), now); err != nil {
+			return err
+		}
+	}
+	return ensureAndLockActivityResources(ctx, tx, repoID, append(resources, extraLocks...), now)
+}
+
+// Create and lock each checkpoint in sorted order so even missing rows serialize.
+func ensureAndLockActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, now time.Time) error {
+	resources = append([]string(nil), resources...)
+	slices.Sort(resources)
+	q := db.New(tx)
+	for _, resource := range slices.Compact(resources) {
+		if err := q.EnsureActivityResource(ctx, db.EnsureActivityResourceParams{RepositoryID: repoID, Resource: resource, Boundary: pgtype.Timestamptz{Time: now.Add(-90 * 24 * time.Hour), Valid: true}}); err != nil {
+			return err
+		}
+		if _, err := q.LockActivityResources(ctx, db.LockActivityResourcesParams{RepositoryID: repoID, Resources: []string{resource}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reopenActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, restartActive bool) error {
+	resources = append([]string(nil), resources...)
+	slices.Sort(resources)
+	for _, resource := range slices.Compact(resources) {
+		if err := db.New(tx).ReopenActivityResource(ctx, db.ReopenActivityResourceParams{RestartActive: restartActive, RepositoryID: repoID, Resource: resource, JobKey: repoKey(repoID), JobKind: "activity_" + resource}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SignalResources schedules only the requested parent streams for an eligible repository.
+func SignalResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, now time.Time) error {
+	return signalResources(ctx, tx, repoID, resources, nil, now)
+}
+
+func signalResources(ctx context.Context, tx pgx.Tx, repoID int64, resources, extraLocks []string, now time.Time) error {
+	ok, err := db.New(tx).HasEligibleSelection(ctx, repoID)
+	if err != nil || !ok {
+		return err
+	}
+	if err = prepareActivityResources(ctx, tx, repoID, resources, extraLocks, now); err != nil {
+		return err
+	}
+	return reopenActivityResources(ctx, tx, repoID, resources, true)
+}
+
+func signalReviewChild(ctx context.Context, tx pgx.Tx, repoID, parentID int64, now time.Time) error {
+	q := db.New(tx)
+	eligible, err := q.HasEligibleSelection(ctx, repoID)
+	if err != nil || !eligible {
+		return err
+	}
+	tracked, err := q.HasReviewChild(ctx, db.HasReviewChildParams{RepositoryID: repoID, ParentID: parentID})
+	if err != nil {
+		return err
+	}
+	if !tracked {
+		return SignalResources(ctx, tx, repoID, []string{"pull_requests"}, now)
+	}
+	if err = jobs.Enqueue(ctx, tx, jobs.KindActivityReviews, childKey(repoID, parentID), now); err != nil {
+		return err
+	}
+	changed, err := q.ReopenReviewChild(ctx, db.ReopenReviewChildParams{RepositoryID: repoID, ParentID: parentID})
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return errors.New("review child disappeared while scheduling")
+	}
+	return nil
+}
 
 const CodePermissionDenied = "permission_denied"
 
-// SignalActivity is the reconciliation entry point for polling, the Refresh action and webhooks other than delivery
-// events (see SignalDeliveryResource). It
+// SignalActivity is the reconciliation entry point for polling and the Refresh action. It
 // reopens every caught-up stream for another catch-up scan from the retained boundary (a stream still
 // backfilling or catching up already rescans, so it is left alone) and enqueues the stream jobs. It never
 // revives dead work and never moves a deferred or paused job's run time earlier, so throttling holds.
@@ -148,8 +213,7 @@ func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time)
 	if err = RequestActivity(ctx, tx, repoID, now); err != nil {
 		return "", err
 	}
-	// A dead stream is skipped, not a reason to stop the others from reconciling.
-	if _, err = tx.Exec(ctx, `UPDATE activity_resources r SET phase='catchup',page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL,generation=generation+1 WHERE repository_id=$1 AND phase='current' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.key=$2 AND j.kind='activity_'||r.resource AND j.state='dead')`, repoID, repoKey(repoID)); err != nil {
+	if err = reopenActivityResources(ctx, tx, repoID, allActivityResources, false); err != nil {
 		return "", err
 	}
 	if dead > 0 {
@@ -159,26 +223,6 @@ func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time)
 		return ActivityCoalesced, nil
 	}
 	return ActivityAccepted, nil
-}
-
-// SignalDeliveryResource is SignalActivity narrowed to one delivery stream ("actions" or "deployments", with its
-// job kind), so frequent CI events do not rescan issues, pull requests or comments. It creates the stream if absent,
-// enqueues only kind and reopens the stream if caught up, unless its job is dead. A repository without an eligible
-// selection is left alone.
-func SignalDeliveryResource(ctx context.Context, tx pgx.Tx, repoID int64, resource string, kind jobs.Kind, now time.Time) error {
-	ok, err := db.New(tx).HasEligibleSelection(ctx, repoID)
-	if err != nil || !ok {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO activity_resources (repository_id, resource, boundary) VALUES ($1, $2, COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues'), $3)) ON CONFLICT DO NOTHING`, repoID, resource, now.Add(-90*24*time.Hour)); err != nil {
-		return err
-	}
-	// Job row before checkpoint row, as in SignalActivity.
-	if err := jobs.Enqueue(ctx, tx, kind, repoKey(repoID), now); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL,generation=generation+1 WHERE repository_id=$1 AND resource=$2 AND phase='current' AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=$3 AND kind=$4 AND state='dead')`, repoID, resource, repoKey(repoID), kind)
-	return err
 }
 
 // activityFailureCode maps a job error to the safe code stored in last_error_code. ok is false for a lost claim or an
@@ -205,6 +249,3 @@ func activityFailureCode(result error) (code string, ok bool) {
 	}
 	return CodeUpstream, true
 }
-
-// eventStreamKinds are the streams added after issues and pull requests.
-var eventStreamKinds = []jobs.Kind{jobs.KindActivityReleases, jobs.KindActivityIssueEvents, jobs.KindActivityComments, jobs.KindActivityActions, jobs.KindActivityDeployments}

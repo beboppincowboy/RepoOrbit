@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -39,16 +38,6 @@ type WebhookDeps struct {
 	grant   func(ctx context.Context, tx pgx.Tx, installationID int64) error
 }
 
-// signalsActivity reports whether a delivery is a reconciliation signal for activity streams. Payload content is
-// never stored; only a signed deletion adds a tombstone (see applyDeletion).
-func signalsActivity(event string) bool {
-	switch event {
-	case "issues", "issue_comment", "pull_request", "pull_request_review", "pull_request_review_comment", "release", "workflow_run", "workflow_job", "deployment_status":
-		return true
-	}
-	return false
-}
-
 type webhookPayload struct {
 	Action     string `json:"action"`
 	Repository struct {
@@ -61,6 +50,9 @@ type webhookPayload struct {
 		ID     int64 `json:"id"`
 		Number int64 `json:"number"`
 	} `json:"issue"`
+	PullRequest struct {
+		ID int64 `json:"id"`
+	} `json:"pull_request"`
 	Comment struct {
 		ID int64 `json:"id"`
 	} `json:"comment"`
@@ -95,8 +87,13 @@ func onlyGrantsAccess(event string, p webhookPayload) bool {
 // records no fallback draft-wipe targets, see onlyGrantsAccess); github_app_authorization bumps that user's fence and also
 // deletes their sessions and clears their stored tokens in the same transaction. Anything else that is validly signed is acknowledged without work.
 func WebhookHandler(d WebhookDeps) http.Handler {
+	if d.Clock == nil {
+		d.Clock = jobs.SystemClock{}
+	}
 	if d.refresh == nil {
-		d.refresh = RequestMetadataRefresh
+		d.refresh = func(ctx context.Context, tx pgx.Tx, repoID int64) (bool, error) {
+			return RequestMetadataRefresh(ctx, tx, repoID, d.Clock.Now())
+		}
 	}
 	if d.bump == nil {
 		d.bump = accessfence.InvalidateAccess
@@ -170,7 +167,7 @@ func classifyWebhook(event, action string) whKind {
 	switch event {
 	case "push", "issues", "pull_request":
 		return whOrdinary
-	case "issue_comment", "pull_request_review", "pull_request_review_comment", "release", "workflow_run", "workflow_job", "deployment_status":
+	case "issue_comment", "pull_request_review", "release", "workflow_run", "workflow_job", "deployment_status":
 		return whActivity
 	case "repository":
 		switch action {
@@ -187,10 +184,7 @@ func classifyWebhook(event, action string) whKind {
 
 // accept stores the delivery and its work in one transaction; the caller acknowledges only on nil.
 func (d WebhookDeps) accept(ctx context.Context, id, event string, k whKind, p webhookPayload) error {
-	now := time.Now()
-	if d.Clock != nil {
-		now = d.Clock.Now()
-	}
+	now := d.Clock.Now()
 	return db.InTx(ctx, d.Pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		n, err := q.InsertWebhookDelivery(ctx, db.InsertWebhookDeliveryParams{DeliveryID: id, Event: event, ReceivedAt: pgtype.Timestamptz{Time: now, Valid: true}})
@@ -208,19 +202,36 @@ func (d WebhookDeps) accept(ctx context.Context, id, event string, k whKind, p w
 			if k == whOrdinary {
 				_, err = d.refresh(ctx, tx, p.Repository.ID)
 			}
-			if err == nil && (signalsActivity(event) || event == "repository") {
-				switch event {
-				case "workflow_run", "workflow_job":
-					err = SignalDeliveryResource(ctx, tx, p.Repository.ID, "actions", jobs.KindActivityActions, now)
-				case "deployment_status":
-					err = SignalDeliveryResource(ctx, tx, p.Repository.ID, "deployments", jobs.KindActivityDeployments, now)
-				default:
-					// Job rows first (SignalActivity), then checkpoint rows (applyDeletion): the order sync commits take them in.
-					if _, err = SignalActivity(ctx, tx, p.Repository.ID, now); err == nil {
-						err = applyDeletion(ctx, tx, p.Repository.ID, event, p.Action, p)
-					}
+			if err != nil {
+				return err
+			}
+			var resources []string
+			switch event {
+			case "issues":
+				resources = []string{"issue_events", "issues"}
+			case "issue_comment":
+				resources = []string{"comments"}
+			case "pull_request":
+				resources = []string{"pull_requests"}
+			case "release":
+				resources = []string{"releases"}
+			case "workflow_run", "workflow_job":
+				resources = []string{"actions"}
+			case "deployment_status":
+				resources = []string{"deployments"}
+			case "pull_request_review":
+				err = signalReviewChild(ctx, tx, p.Repository.ID, p.PullRequest.ID, now)
+			}
+			if len(resources) > 0 {
+				var extraLocks []string
+				if event == "issues" && p.Action == "deleted" {
+					extraLocks = []string{"comments"}
+				}
+				if err = signalResources(ctx, tx, p.Repository.ID, resources, extraLocks, now); err == nil {
+					err = applyDeletion(ctx, tx, p.Repository.ID, event, p.Action, p, now)
 				}
 			}
+
 		case event == "repository":
 			if p.Repository.ID <= 0 {
 				return errWebhookPayload{}

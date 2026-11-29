@@ -2,6 +2,7 @@ package ingestion
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -10,7 +11,7 @@ import (
 // Only issues, issue comments and releases are deletable by signal; everything else is repaired by polling. A
 // repository the app never stored has nothing to protect or remove; a stored one is handled whether or not anyone
 // still selects it. The tombstone is written even if a follow-up lookup would be unavailable: the signature is the evidence.
-func applyDeletion(ctx context.Context, tx pgx.Tx, repoID int64, event, action string, p webhookPayload) error {
+func applyDeletion(ctx context.Context, tx pgx.Tx, repoID int64, event, action string, p webhookPayload, now time.Time) error {
 	if action != "deleted" {
 		return nil
 	}
@@ -40,15 +41,14 @@ func applyDeletion(ctx context.Context, tx pgx.Tx, repoID int64, event, action s
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	}
-	// An issue-write readback projects its confirmed copy under the per-issue lock, not a checkpoint lock. Take it
-	// after the job and checkpoint-stream rows SignalActivity touched; readbacks touch neither, so the order is safe.
+	if err := lockCheckpoints(ctx, tx, repoID, resource, now); err != nil {
+		return err
+	}
+	// Serialize the confirmed issue readback after checkpoint locks.
 	if resource == "issues" && p.Issue.Number > 0 {
 		if err := LockIssue(ctx, tx, repoID, p.Issue.Number); err != nil {
 			return err
 		}
-	}
-	if err := lockCheckpoints(ctx, tx, repoID, resource); err != nil {
-		return err
 	}
 	if err := exec(`INSERT INTO activity_tombstones(repository_id,resource,source_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, repoID, resource, id); err != nil {
 		return err
@@ -88,7 +88,7 @@ func applyDeletion(ctx context.Context, tx pgx.Tx, repoID int64, event, action s
 // deleted issue's comments, which carry no tombstone of their own) then fails its generation check and is refetched.
 // Lock order matches the sync side, stream rows sorted by resource; callers must have finished touching job rows
 // first (jobs, then checkpoints).
-func lockCheckpoints(ctx context.Context, tx pgx.Tx, repoID int64, resource string) error {
+func lockCheckpoints(ctx context.Context, tx pgx.Tx, repoID int64, resource string, now time.Time) error {
 	var streams []string
 	switch resource {
 	case "issues":
@@ -98,7 +98,7 @@ func lockCheckpoints(ctx context.Context, tx pgx.Tx, repoID int64, resource stri
 	case "releases":
 		streams = []string{"releases"}
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM activity_resources WHERE repository_id=$1 AND resource = ANY($2) ORDER BY resource FOR UPDATE`, repoID, streams); err != nil {
+	if err := ensureAndLockActivityResources(ctx, tx, repoID, streams, now); err != nil {
 		return err
 	}
 	if resource == "releases" {

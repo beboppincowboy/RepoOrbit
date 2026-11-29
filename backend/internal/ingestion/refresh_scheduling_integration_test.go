@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
@@ -24,7 +25,7 @@ func TestRequestRefreshOnlyForEligibleSelections(t *testing.T) {
 		}
 		var scheduled bool
 		if err := db.InTx(context.Background(), e.pool, func(tx pgx.Tx) (err error) {
-			scheduled, err = ingestion.RequestMetadataRefresh(context.Background(), tx, id)
+			scheduled, err = ingestion.RequestMetadataRefresh(context.Background(), tx, id, time.Now())
 			return
 		}); err != nil || scheduled {
 			t.Fatalf("%s: scheduled=%v err=%v", stmt, scheduled, err)
@@ -35,7 +36,7 @@ func TestRequestRefreshOnlyForEligibleSelections(t *testing.T) {
 	}
 	var scheduled bool
 	err := db.InTx(context.Background(), e.pool, func(tx pgx.Tx) (err error) {
-		scheduled, err = ingestion.RequestMetadataRefresh(context.Background(), tx, id)
+		scheduled, err = ingestion.RequestMetadataRefresh(context.Background(), tx, id, time.Now())
 		return
 	})
 	if err != nil || !scheduled {
@@ -65,7 +66,7 @@ func TestSelectionAndScheduleRollBackTogether(t *testing.T) {
 	}
 	// And with the real hook: success commits both (when the queue exists).
 	e.repo.OnSelect = func(ctx context.Context, tx pgx.Tx, repoID int64) error {
-		_, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID)
+		_, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID, time.Now())
 		return err
 	}
 	err := e.repo.Connect(context.Background(), uid, id)
@@ -88,9 +89,17 @@ func TestStartupReconciliationSchedulesPreU3Selections(t *testing.T) {
 	if _, err := e.pool.Exec(context.Background(), "UPDATE selections SET deselected_at = now() WHERE repository_id = $1", id2); err != nil {
 		t.Fatal(err)
 	}
-	n, err := ingestion.ReconcileSelections(context.Background(), e.pool)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	n, err := ingestion.ReconcileSelections(context.Background(), e.pool, now)
 	if err != nil || n != 1 {
 		t.Fatalf("n=%d err=%v", n, err)
+	}
+	var jobCount, resourceCount int
+	if err := e.pool.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM jobs WHERE key=$1 AND run_at=$2), (SELECT count(*) FROM activity_resources WHERE repository_id=$3 AND boundary=$4)`, fmt.Sprintf("repo:%d", id1), now, id1, now.Add(-90*24*time.Hour)).Scan(&jobCount, &resourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if jobCount != 8 || resourceCount != 7 {
+		t.Fatalf("jobs at injected time=%d, resources at injected boundary=%d", jobCount, resourceCount)
 	}
 }
 
@@ -100,7 +109,7 @@ func TestOverlappingRefreshProducesFollowUp(t *testing.T) {
 	id := e.gh.AddRepo("bob", "tool", false)
 	e.store(uid, id, false)
 	err := db.InTx(context.Background(), e.pool, func(tx pgx.Tx) error {
-		_, err := ingestion.RequestMetadataRefresh(context.Background(), tx, id)
+		_, err := ingestion.RequestMetadataRefresh(context.Background(), tx, id, time.Now())
 		return err
 	})
 	if err != nil {
@@ -111,7 +120,7 @@ func TestOverlappingRefreshProducesFollowUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.InTx(context.Background(), e.pool, func(tx pgx.Tx) error {
-		_, err := ingestion.RequestMetadataRefresh(context.Background(), tx, id)
+		_, err := ingestion.RequestMetadataRefresh(context.Background(), tx, id, time.Now())
 		return err
 	}); err != nil {
 		t.Fatal(err)

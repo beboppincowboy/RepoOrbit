@@ -258,7 +258,7 @@ func TestRealRefreshOnlyForSelectedRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = RequestMetadataRefresh(ctx, tx, 42)
+	_, err = RequestMetadataRefresh(ctx, tx, 42, time.Now())
 	tx.Rollback(ctx)
 	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret})
 	w := post(h, testSecret, "push", "real-1", pushBody, "")
@@ -461,5 +461,22 @@ func TestOnlyRevokingInstallationEventsRecordWipeTargets(t *testing.T) {
 		if got := len(wipe) > 0; got != tc.records || tc.records && wipe[0] != uid {
 			t.Fatalf("case %d %s %s: wipe_users %v", i, tc.event, tc.body, wipe)
 		}
+	}
+}
+
+func TestWebhookUsesInjectedClockForMetadata(t *testing.T) {
+	_, pool := testutil.Database(t)
+	selectedRepo(t, pool, 42)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret, Clock: &fakeClock{now: now}})
+	if w := post(h, testSecret, "push", "clock-test", pushBody, ""); w.Code != 200 {
+		t.Fatalf("status %d", w.Code)
+	}
+	var received, runAt time.Time
+	if err := pool.QueryRow(context.Background(), `SELECT (SELECT received_at FROM webhook_deliveries WHERE delivery_id='clock-test'), (SELECT run_at FROM jobs WHERE kind='repo_metadata_refresh' AND key='repo:42')`).Scan(&received, &runAt); err != nil {
+		t.Fatal(err)
+	}
+	if !received.Equal(now) || !runAt.Equal(now) {
+		t.Fatalf("received=%s run_at=%s want=%s", received, runAt, now)
 	}
 }

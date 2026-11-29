@@ -41,3 +41,37 @@ SELECT retry_after FROM credential_throttle WHERE user_id = $1;
 -- Keeps the later time: an earlier retry-after never shortens a pause another job kind recorded.
 INSERT INTO credential_throttle (user_id, retry_after) VALUES ($1, $2)
 ON CONFLICT (user_id) DO UPDATE SET retry_after = GREATEST(credential_throttle.retry_after, EXCLUDED.retry_after);
+
+-- name: LockActivityResources :many
+SELECT resource FROM activity_resources
+WHERE repository_id = sqlc.arg(repository_id) AND resource = ANY(sqlc.arg(resources)::text[])
+ORDER BY resource FOR UPDATE;
+
+-- name: EnsureActivityResource :exec
+INSERT INTO activity_resources (repository_id, resource, boundary)
+VALUES (sqlc.arg(repository_id), sqlc.arg(resource), COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=sqlc.arg(repository_id) AND resource='issues'), sqlc.arg(boundary)::timestamptz))
+ON CONFLICT DO NOTHING;
+
+-- name: ReopenActivityResource :exec
+UPDATE activity_resources SET phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL,generation=generation+1
+WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource) AND (phase='current' OR sqlc.arg(restart_active)::boolean)
+AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=sqlc.arg(job_key) AND kind=sqlc.arg(job_kind) AND state='dead');
+
+-- name: ReviewChildNeedsRegistration :one
+SELECT NOT EXISTS (
+ SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id)
+ AND parent_number=sqlc.arg(parent_number)
+ AND NOT (complete AND sqlc.arg(refresh_completed)::boolean AND (watermark IS NULL OR watermark < sqlc.arg(updated_at)::timestamptz OR watermark < sqlc.arg(rescan_before)::timestamptz))
+);
+
+-- name: RegisterReviewChild :exec
+INSERT INTO activity_children(repository_id,resource,parent_id,parent_number) VALUES(sqlc.arg(repository_id),'reviews',sqlc.arg(parent_id),sqlc.arg(parent_number))
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET parent_number=EXCLUDED.parent_number, cursor='', complete=false, generation=activity_children.generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
+WHERE (activity_children.complete AND sqlc.arg(refresh_completed)::boolean AND (activity_children.watermark IS NULL OR activity_children.watermark < sqlc.arg(updated_at)::timestamptz OR activity_children.watermark < sqlc.arg(rescan_before)::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number;
+
+-- name: HasReviewChild :one
+SELECT EXISTS(SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id));
+
+-- name: ReopenReviewChild :execrows
+UPDATE activity_children SET cursor='', complete=false, generation=generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
+WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id);

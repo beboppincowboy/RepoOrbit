@@ -60,10 +60,11 @@ func main() {
 		repos := &repositories.Service{Queries: queries, Pool: pool, GitHub: gh, TokenSource: authHandler.Service, AppURL: cfg.AppURL}
 		// A selection and its durable refresh intent commit together.
 		repos.OnSelect = func(ctx context.Context, tx pgx.Tx, repoID int64) error {
-			if _, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID); err != nil {
+			now := time.Now()
+			if _, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID, now); err != nil {
 				return err
 			}
-			return ingestion.RequestActivity(ctx, tx, repoID, time.Now())
+			return ingestion.RequestActivity(ctx, tx, repoID, now)
 		}
 		repos.OnEligibilityChange = func(ctx context.Context, tx pgx.Tx, userID int64) error {
 			return ingestion.RecheckEligibility(ctx, tx, userID, time.Now())
