@@ -26,7 +26,21 @@ func (q *Queries) BeginActivityConfirmation(ctx context.Context, arg BeginActivi
 	return err
 }
 
-const ensureActivityResource = `-- name: EnsureActivityResource :exec
+const deleteTemporaryActivityResources = `-- name: DeleteTemporaryActivityResources :exec
+DELETE FROM activity_resources WHERE repository_id=$1 AND resource=ANY($2::text[])
+`
+
+type DeleteTemporaryActivityResourcesParams struct {
+	RepositoryID int64
+	Resources    []string
+}
+
+func (q *Queries) DeleteTemporaryActivityResources(ctx context.Context, arg DeleteTemporaryActivityResourcesParams) error {
+	_, err := q.db.Exec(ctx, deleteTemporaryActivityResources, arg.RepositoryID, arg.Resources)
+	return err
+}
+
+const ensureActivityResource = `-- name: EnsureActivityResource :execrows
 INSERT INTO activity_resources (repository_id, resource, boundary)
 VALUES ($1, $2, COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues'), $3::timestamptz))
 ON CONFLICT DO NOTHING
@@ -38,9 +52,12 @@ type EnsureActivityResourceParams struct {
 	Boundary     pgtype.Timestamptz
 }
 
-func (q *Queries) EnsureActivityResource(ctx context.Context, arg EnsureActivityResourceParams) error {
-	_, err := q.db.Exec(ctx, ensureActivityResource, arg.RepositoryID, arg.Resource, arg.Boundary)
-	return err
+func (q *Queries) EnsureActivityResource(ctx context.Context, arg EnsureActivityResourceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, ensureActivityResource, arg.RepositoryID, arg.Resource, arg.Boundary)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const finishActivityScan = `-- name: FinishActivityScan :exec
@@ -296,8 +313,17 @@ func (q *Queries) RecordSyncSuccess(ctx context.Context, arg RecordSyncSuccessPa
 
 const registerReviewChild = `-- name: RegisterReviewChild :exec
 INSERT INTO activity_children(repository_id,resource,parent_id,parent_number) VALUES($1,'reviews',$2,$3)
-ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET parent_number=EXCLUDED.parent_number, cursor='', complete=false, generation=activity_children.generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
-WHERE (activity_children.complete AND $4::boolean AND (activity_children.watermark IS NULL OR activity_children.watermark < $5::timestamptz OR activity_children.watermark < $6::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
+ parent_number=EXCLUDED.parent_number,
+ cursor=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '' ELSE activity_children.cursor END,
+ rescan_requested=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN false ELSE true END,
+ generation=activity_children.generation+CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN 1 ELSE 0 END,
+ scan_started_at=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.scan_started_at END,
+ previous_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.previous_scan END,
+ current_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '{}' ELSE activity_children.current_scan END,
+ complete=false
+WHERE ($4::boolean AND COALESCE(CASE WHEN activity_children.complete THEN activity_children.watermark ELSE activity_children.scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST($5::timestamptz, $6::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number
 `
 
 type RegisterReviewChildParams struct {
@@ -374,7 +400,8 @@ const reviewChildNeedsRegistration = `-- name: ReviewChildNeedsRegistration :one
 SELECT NOT EXISTS (
  SELECT 1 FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2
  AND parent_number=$3
- AND NOT (complete AND $4::boolean AND (watermark IS NULL OR watermark < $5::timestamptz OR watermark < $6::timestamptz))
+ AND NOT ($4::boolean AND COALESCE(CASE WHEN complete THEN watermark ELSE scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST($5::timestamptz, $6::timestamptz))
 )
 `
 

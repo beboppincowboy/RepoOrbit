@@ -121,23 +121,29 @@ func prepareActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, reso
 			return err
 		}
 	}
-	return ensureAndLockActivityResources(ctx, tx, repoID, append(resources, extraLocks...), now)
+	_, err := ensureAndLockActivityResources(ctx, tx, repoID, append(resources, extraLocks...), now)
+	return err
 }
 
 // Create and lock each checkpoint in sorted order so even missing rows serialize.
-func ensureAndLockActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, now time.Time) error {
+func ensureAndLockActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, now time.Time) ([]string, error) {
 	resources = append([]string(nil), resources...)
 	slices.Sort(resources)
 	q := db.New(tx)
+	var inserted []string
 	for _, resource := range slices.Compact(resources) {
-		if err := q.EnsureActivityResource(ctx, db.EnsureActivityResourceParams{RepositoryID: repoID, Resource: resource, Boundary: pgtype.Timestamptz{Time: now.Add(-90 * 24 * time.Hour), Valid: true}}); err != nil {
-			return err
+		created, err := q.EnsureActivityResource(ctx, db.EnsureActivityResourceParams{RepositoryID: repoID, Resource: resource, Boundary: pgtype.Timestamptz{Time: now.Add(-90 * 24 * time.Hour), Valid: true}})
+		if err != nil {
+			return nil, err
+		}
+		if created > 0 {
+			inserted = append(inserted, resource)
 		}
 		if _, err := q.LockActivityResources(ctx, db.LockActivityResourcesParams{RepositoryID: repoID, Resources: []string{resource}}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return inserted, nil
 }
 
 func reopenActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, signalActive bool) error {

@@ -47,7 +47,7 @@ SELECT resource FROM activity_resources
 WHERE repository_id = sqlc.arg(repository_id) AND resource = ANY(sqlc.arg(resources)::text[])
 ORDER BY resource FOR UPDATE;
 
--- name: EnsureActivityResource :exec
+-- name: EnsureActivityResource :execrows
 INSERT INTO activity_resources (repository_id, resource, boundary)
 VALUES (sqlc.arg(repository_id), sqlc.arg(resource), COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=sqlc.arg(repository_id) AND resource='issues'), sqlc.arg(boundary)::timestamptz))
 ON CONFLICT DO NOTHING;
@@ -65,13 +65,23 @@ AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=sqlc.arg(job_key) AND kind=sqlc.arg
 SELECT NOT EXISTS (
  SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id)
  AND parent_number=sqlc.arg(parent_number)
- AND NOT (complete AND sqlc.arg(refresh_completed)::boolean AND (watermark IS NULL OR watermark < sqlc.arg(updated_at)::timestamptz OR watermark < sqlc.arg(rescan_before)::timestamptz))
+ AND NOT (sqlc.arg(refresh_completed)::boolean AND COALESCE(CASE WHEN complete THEN watermark ELSE scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST(sqlc.arg(updated_at)::timestamptz, sqlc.arg(rescan_before)::timestamptz))
 );
 
 -- name: RegisterReviewChild :exec
 INSERT INTO activity_children(repository_id,resource,parent_id,parent_number) VALUES(sqlc.arg(repository_id),'reviews',sqlc.arg(parent_id),sqlc.arg(parent_number))
-ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET parent_number=EXCLUDED.parent_number, cursor='', complete=false, generation=activity_children.generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
-WHERE (activity_children.complete AND sqlc.arg(refresh_completed)::boolean AND (activity_children.watermark IS NULL OR activity_children.watermark < sqlc.arg(updated_at)::timestamptz OR activity_children.watermark < sqlc.arg(rescan_before)::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number;
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
+ parent_number=EXCLUDED.parent_number,
+ cursor=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '' ELSE activity_children.cursor END,
+ rescan_requested=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN false ELSE true END,
+ generation=activity_children.generation+CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN 1 ELSE 0 END,
+ scan_started_at=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.scan_started_at END,
+ previous_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.previous_scan END,
+ current_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '{}' ELSE activity_children.current_scan END,
+ complete=false
+WHERE (sqlc.arg(refresh_completed)::boolean AND COALESCE(CASE WHEN activity_children.complete THEN activity_children.watermark ELSE activity_children.scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST(sqlc.arg(updated_at)::timestamptz, sqlc.arg(rescan_before)::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number;
 
 -- name: HasReviewChild :one
 SELECT EXISTS(SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id));
@@ -104,3 +114,6 @@ SELECT COALESCE(sqlc.arg(single_page)::boolean OR previous_scan=current_scan
    SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
  )), false)::boolean AS stable FROM activity_resources
 WHERE activity_resources.repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
+
+-- name: DeleteTemporaryActivityResources :exec
+DELETE FROM activity_resources WHERE repository_id=sqlc.arg(repository_id) AND resource=ANY(sqlc.arg(resources)::text[]);
