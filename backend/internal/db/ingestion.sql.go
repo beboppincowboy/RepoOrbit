@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const beginActivityConfirmation = `-- name: BeginActivityConfirmation :exec
+UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,previous_scan=current_scan,current_scan='{}'
+WHERE repository_id=$1 AND resource=$2
+`
+
+type BeginActivityConfirmationParams struct {
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) BeginActivityConfirmation(ctx context.Context, arg BeginActivityConfirmationParams) error {
+	_, err := q.db.Exec(ctx, beginActivityConfirmation, arg.RepositoryID, arg.Resource)
+	return err
+}
+
 const ensureActivityResource = `-- name: EnsureActivityResource :exec
 INSERT INTO activity_resources (repository_id, resource, boundary)
 VALUES ($1, $2, COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues'), $3::timestamptz))
@@ -25,6 +40,32 @@ type EnsureActivityResourceParams struct {
 
 func (q *Queries) EnsureActivityResource(ctx context.Context, arg EnsureActivityResourceParams) error {
 	_, err := q.db.Exec(ctx, ensureActivityResource, arg.RepositoryID, arg.Resource, arg.Boundary)
+	return err
+}
+
+const finishActivityScan = `-- name: FinishActivityScan :exec
+UPDATE activity_resources SET
+ phase=CASE WHEN $1::boolean OR previous_scan=current_scan THEN 'current' ELSE 'catchup' END,
+ watermark=CASE WHEN $1::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
+ last_success_at=CASE WHEN $1::boolean OR previous_scan=current_scan THEN $2::timestamptz ELSE last_success_at END,
+ previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
+WHERE repository_id=$3 AND resource=$4
+`
+
+type FinishActivityScanParams struct {
+	SinglePage   bool
+	FinishedAt   pgtype.Timestamptz
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) FinishActivityScan(ctx context.Context, arg FinishActivityScanParams) error {
+	_, err := q.db.Exec(ctx, finishActivityScan,
+		arg.SinglePage,
+		arg.FinishedAt,
+		arg.RepositoryID,
+		arg.Resource,
+	)
 	return err
 }
 
@@ -83,6 +124,33 @@ func (q *Queries) HasReviewChild(ctx context.Context, arg HasReviewChildParams) 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const isDeliveryScanStable = `-- name: IsDeliveryScanStable :one
+SELECT COALESCE($1::boolean OR previous_scan=current_scan
+ OR ($2::boolean AND NOT EXISTS (
+   SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
+ )), false)::boolean AS stable FROM activity_resources
+WHERE activity_resources.repository_id=$3 AND resource=$4
+`
+
+type IsDeliveryScanStableParams struct {
+	SinglePage   bool
+	Workflows    bool
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) IsDeliveryScanStable(ctx context.Context, arg IsDeliveryScanStableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isDeliveryScanStable,
+		arg.SinglePage,
+		arg.Workflows,
+		arg.RepositoryID,
+		arg.Resource,
+	)
+	var stable bool
+	err := row.Scan(&stable)
+	return stable, err
 }
 
 const listEligibleSelectors = `-- name: ListEligibleSelectors :many
@@ -161,6 +229,30 @@ func (q *Queries) LockEligibleSelection(ctx context.Context, arg LockEligibleSel
 	var user_id int64
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const lockPullRequestScan = `-- name: LockPullRequestScan :one
+SELECT phase,cursor,generation,previous_scan FROM activity_resources
+WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE
+`
+
+type LockPullRequestScanRow struct {
+	Phase        string
+	Cursor       string
+	Generation   int64
+	PreviousScan []int64
+}
+
+func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (LockPullRequestScanRow, error) {
+	row := q.db.QueryRow(ctx, lockPullRequestScan, repositoryID)
+	var i LockPullRequestScanRow
+	err := row.Scan(
+		&i.Phase,
+		&i.Cursor,
+		&i.Generation,
+		&i.PreviousScan,
+	)
+	return i, err
 }
 
 const markRepositoryPrivate = `-- name: MarkRepositoryPrivate :exec

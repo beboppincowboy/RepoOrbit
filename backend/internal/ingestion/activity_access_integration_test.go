@@ -49,7 +49,7 @@ func TestSyncIssuesChecksInstallationAccessAroundEachPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := jobs.Job{Key: fmt.Sprintf("repo:%d", repoID)}
-	for range 2 {
+	for range 1 {
 		err := e.deps.SyncIssues(ctx, job, txFence{pool: e.pool})
 		if deferJob, ok := err.(*jobs.Defer); !ok || deferJob.Reason != "continue" {
 			t.Fatalf("sync did not advance: %v", err)
@@ -78,6 +78,7 @@ func TestSyncIssuesChecksInstallationAccessAroundEachPage(t *testing.T) {
 			t.Errorf("%s credential kinds = %q, want %q", endpoint, kinds[endpoint], want)
 		}
 	}
+	signalActivity(t, e, repoID, false)
 	e.ghc.HTTP.Transport = afterActivityFetch{after: func() { e.gh.Uninstall(9) }}
 	var previous, current string
 	scan := func() string {
@@ -103,9 +104,9 @@ func TestSyncIssuesChecksInstallationAccessAroundEachPage(t *testing.T) {
 		}
 	}
 	for endpoint, want := range map[string]int{
-		fmt.Sprintf("/repositories/%d", repoID): 6,
-		"/repos/alice/big/installation":         5,
-		"/repos/alice/big/issues":               3,
+		fmt.Sprintf("/repositories/%d", repoID): 4,
+		"/repos/alice/big/installation":         3,
+		"/repos/alice/big/issues":               2,
 		"/app/installations/9/access_tokens":    1,
 	} {
 		if got := e.gh.Hits(endpoint); got != want {

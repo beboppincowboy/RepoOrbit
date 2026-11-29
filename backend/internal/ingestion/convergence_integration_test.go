@@ -1,0 +1,162 @@
+//go:build integration
+
+package ingestion_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
+	"github.com/repoorbit/repoorbit/backend/internal/githubapp/fake"
+	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+)
+
+func TestSinglePageBackfillUsesOneRequestPerStage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "single", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	for _, tc := range []struct {
+		endpoint string
+		sync     func() error
+	}{
+		{"/issues", func() error { return e.deps.SyncIssues(ctx, job, e.fence()) }},
+		{"/pulls", func() error { return e.deps.SyncPullRequests(ctx, job, e.fence()) }},
+		{"/releases", func() error { return e.deps.SyncReleases(ctx, job, e.fence()) }},
+		{"/issues/comments", func() error { return e.deps.SyncComments(ctx, job, e.fence()) }},
+		{"/issues/events", func() error { return e.deps.SyncIssueEvents(ctx, job, e.fence()) }},
+		{"/deployments", func() error { return e.deps.SyncDeployments(ctx, job, e.fence()) }},
+		{"/actions/workflows", func() error { return e.deps.SyncActions(ctx, job, e.fence()) }},
+	} {
+		drain(t, tc.sync)
+		path := "/repos/alice/single" + tc.endpoint
+		if got := e.gh.Hits(path); got != 1 {
+			t.Errorf("%s: got %d requests, want 1", path, got)
+		}
+	}
+	if got := e.gh.Hits("/repos/alice/single/actions/runs"); got != 1 {
+		t.Errorf("runs: got %d requests, want 1", got)
+	}
+	var notCurrent int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM activity_resources WHERE repository_id=$1 AND (phase <> 'current' OR watermark IS NULL)`, id).Scan(&notCurrent); err != nil || notCurrent != 0 {
+		t.Fatalf("unsettled=%d error=%v", notCurrent, err)
+	}
+}
+
+func TestShiftedNestedJobsRequireConfirmation(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "nested", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	e.gh.SetWorkflows(id, githubapp.Workflow{ID: 1, Name: "ci", UpdatedAt: now})
+	e.gh.SetWorkflowRuns(id, githubapp.WorkflowRun{ID: 1, WorkflowID: 1, CreatedAt: now, UpdatedAt: now})
+	fixtures := make([]githubapp.WorkflowJob, 101)
+	for i := range fixtures {
+		fixtures[i] = githubapp.WorkflowJob{ID: int64(i + 1), RunID: 1, Name: "job", CreatedAt: now}
+	}
+	e.gh.SetWorkflowJobs(id, 1, fixtures...)
+	if _, err := e.pool.Exec(ctx, `INSERT INTO workflow_jobs(repository_id,source_id,run_id,name,status,conclusion,html_url,created_at) VALUES($1,101,1,'existing','','','',$2)`, id, now); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	e.ghc.HTTP.Transport = shiftJobPage{after: func() {
+		once.Do(func() {
+			e.gh.SetWorkflowJobs(id, 1, append([]githubapp.WorkflowJob{{ID: 102, RunID: 1, Name: "new", CreatedAt: now}}, fixtures...)...)
+		})
+	}}
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	if _, ok := e.deps.SyncActions(ctx, job, e.fence()).(*jobs.Defer); !ok {
+		t.Fatal("workflow scan did not advance")
+	}
+	if _, ok := e.deps.SyncActions(ctx, job, e.fence()).(*jobs.Defer); !ok {
+		t.Fatal("run scan did not defer for confirmation")
+	}
+	var count int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_jobs WHERE repository_id=$1 AND source_id=101`, id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("shifted job deleted: count=%d err=%v", count, err)
+	}
+	drain(t, func() error { return e.deps.SyncActions(ctx, job, e.fence()) })
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_jobs WHERE repository_id=$1`, id).Scan(&count); err != nil || count != 102 {
+		t.Fatalf("settled jobs=%d err=%v", count, err)
+	}
+}
+
+type shiftJobPage struct{ after func() }
+
+func (s shiftJobPage) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil && strings.HasSuffix(req.URL.Path, "/actions/runs/1/jobs") && req.URL.Query().Get("page") == "" {
+		s.after()
+	}
+	return resp, err
+}
+
+func TestConfirmationReopensReviewFirstSeenAfterShift(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "shift", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	e.gh.SetPullRequests(id, fake.PullRequestFixture{ID: 5, Number: 5, Title: "p", HTMLURL: "https://example.com/5", State: "open", CreatedAt: now, UpdatedAt: now, User: fake.IssueActor{ID: 1, Login: "alice", Type: "User"}})
+	if _, err := e.pool.Exec(ctx, `UPDATE activity_resources SET phase='catchup',previous_scan=ARRAY[999]::bigint[] WHERE repository_id=$1 AND resource='pull_requests'`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO activity_children(repository_id,resource,parent_id,parent_number,complete,watermark) VALUES($1,'reviews',5,5,true,$2)`, id, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	if _, ok := e.deps.SyncPullRequests(ctx, job, e.fence()).(*jobs.Defer); !ok {
+		t.Fatal("pull request scan did not advance")
+	}
+	var complete bool
+	if err := e.pool.QueryRow(ctx, `SELECT complete FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND parent_id=5`, id).Scan(&complete); err != nil || complete {
+		t.Fatalf("review remained complete=%t err=%v", complete, err)
+	}
+}
+
+func TestMultiPageBackfillSettlesAfterTwoScans(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "multi", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	actor := fake.IssueActor{ID: 1, Login: "alice", Type: "User"}
+	issues := make([]fake.IssueFixture, 101)
+	pulls := make([]fake.PullRequestFixture, 101)
+	runs := make([]githubapp.WorkflowRun, 101)
+	workflows := make([]githubapp.Workflow, 101)
+	for i := range issues {
+		issues[i] = fake.IssueFixture{ID: int64(i + 1), Number: int64(i + 1), Title: "i", State: "open", CreatedAt: now, UpdatedAt: now, User: actor}
+		pulls[i] = fake.PullRequestFixture{ID: int64(i + 1001), Number: int64(i + 1001), Title: "p", HTMLURL: "https://example.com/p", State: "open", CreatedAt: now, UpdatedAt: now, User: actor}
+		runs[i] = githubapp.WorkflowRun{ID: int64(i + 1), WorkflowID: 1, CreatedAt: now, UpdatedAt: now}
+		workflows[i] = githubapp.Workflow{ID: int64(i + 1), Name: "ci", UpdatedAt: now}
+	}
+	e.gh.SetIssues(id, issues...)
+	e.gh.SetPullRequests(id, pulls...)
+	e.gh.SetWorkflows(id, workflows...)
+	e.gh.SetWorkflowRuns(id, runs...)
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	drain(t, func() error { return e.deps.SyncIssues(ctx, job, e.fence()) })
+	drain(t, func() error { return e.deps.SyncPullRequests(ctx, job, e.fence()) })
+	drain(t, func() error { return e.deps.SyncActions(ctx, job, e.fence()) })
+	for path, want := range map[string]int{"/issues": 4, "/pulls": 4, "/actions/workflows": 2, "/actions/runs": 4} {
+		if got := e.gh.Hits("/repos/alice/multi" + path); got != want {
+			t.Errorf("%s: got %d requests, want %d", path, got, want)
+		}
+	}
+}

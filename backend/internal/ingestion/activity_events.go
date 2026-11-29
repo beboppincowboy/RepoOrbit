@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
@@ -187,13 +189,13 @@ func (d *Deps) syncEventResource(ctx context.Context, job jobs.Job, fence jobs.C
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, page.next)
 			return err
 		}
-		if phase == "backfill" {
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource)
+		if phase == "backfill" && cursor != "" {
+			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: resource})
 			return err
 		}
 		// A catch-up is stable when it repeats the previous scan, or when it fit in one response ($4): the two-scan rule
 		// guards against items shifting between pages, which a single page cannot suffer.
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN $4 OR previous_scan=current_scan THEN 'current' ELSE 'catchup' END,watermark=CASE WHEN $4 OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,last_success_at=CASE WHEN $4 OR previous_scan=current_scan THEN $3 ELSE last_success_at END,previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor='' WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now(), cursor == "")
+		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: resource, SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
 		return err
 	})
 	if err != nil {

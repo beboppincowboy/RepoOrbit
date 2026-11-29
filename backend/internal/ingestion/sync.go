@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
@@ -153,11 +154,11 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1, cursor=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, next)
 			return err
 		}
-		if phase == "backfill" {
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL WHERE repository_id=$1 AND resource='issues'`, repoID)
+		if phase == "backfill" && cursor != "" {
+			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "issues"})
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN previous_scan=current_scan THEN 'current' ELSE 'catchup' END, watermark=CASE WHEN previous_scan=current_scan THEN scan_started_at ELSE watermark END, last_success_at=CASE WHEN previous_scan=current_scan THEN $2 ELSE last_success_at END, previous_scan=current_scan, current_scan='{}',scan_started_at=NULL,page=1,cursor='' WHERE repository_id=$1 AND resource='issues'`, repoID, now)
+		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "issues", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: now, Valid: true}})
 		return err
 	})
 	if err != nil || !committed {

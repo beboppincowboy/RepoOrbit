@@ -75,3 +75,26 @@ SELECT EXISTS(SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repos
 -- name: ReopenReviewChild :execrows
 UPDATE activity_children SET cursor='', complete=false, generation=generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
 WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id);
+
+-- name: BeginActivityConfirmation :exec
+UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,previous_scan=current_scan,current_scan='{}'
+WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
+
+-- name: FinishActivityScan :exec
+UPDATE activity_resources SET
+ phase=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN 'current' ELSE 'catchup' END,
+ watermark=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
+ last_success_at=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN sqlc.arg(finished_at)::timestamptz ELSE last_success_at END,
+ previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
+WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
+
+-- name: LockPullRequestScan :one
+SELECT phase,cursor,generation,previous_scan FROM activity_resources
+WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests' FOR UPDATE;
+
+-- name: IsDeliveryScanStable :one
+SELECT COALESCE(sqlc.arg(single_page)::boolean OR previous_scan=current_scan
+ OR (sqlc.arg(workflows)::boolean AND NOT EXISTS (
+   SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
+ )), false)::boolean AS stable FROM activity_resources
+WHERE activity_resources.repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
