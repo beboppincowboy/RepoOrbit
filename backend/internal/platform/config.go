@@ -16,6 +16,7 @@ import (
 type Config struct {
 	DatabaseURL  string // DATABASE_URL, required
 	ListenAddr   string // API_ADDR, default ":8080"
+	MetricsAddr  string // METRICS_ADDR, empty disables the internal listener
 	Demo         bool
 	ClientID     string // GITHUB_CLIENT_ID; with ClientSecret, both or neither
 	ClientSecret string // GITHUB_CLIENT_SECRET
@@ -39,6 +40,7 @@ func LoadConfig() (Config, error) {
 	cfg := Config{
 		DatabaseURL:  os.Getenv("DATABASE_URL"),
 		ListenAddr:   envOr("API_ADDR", ":8080"),
+		MetricsAddr:  os.Getenv("METRICS_ADDR"),
 		ClientID:     os.Getenv("GITHUB_CLIENT_ID"),
 		ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
 		GitHubURL:    envOr("GITHUB_URL", "https://github.com"),

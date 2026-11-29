@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"strconv"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const (
@@ -171,7 +172,7 @@ func runDuties(ctx context.Context, clock jobs.Clock, sleep func(context.Context
 				continue
 			}
 			if err := d.run(ctx, now); err != nil && ctx.Err() == nil {
-				log.Printf("ingestion: %s reconciliation failed: %v", d.name, err)
+				slog.Error("ingestion: reconciliation failed", "duty", d.name, "error_class", platform.ErrorClass(err))
 			}
 			d.next = now.Add(jittered(d.every, rnd))
 		}

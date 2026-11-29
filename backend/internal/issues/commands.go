@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/application"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/domain"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
@@ -58,6 +59,7 @@ type Service struct {
 	// Installation credentials are never used for these writes.
 	Access    *repositories.Service
 	GitHubURL string
+	Metrics   *Metrics
 }
 
 // Register adds the issue write routes to mux; docs/api.md ("REST: issue writes") gives each route's body, status
@@ -99,7 +101,7 @@ type opView struct {
 }
 
 func decodeStrict(w http.ResponseWriter, r *http.Request, out any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec := json.NewDecoder(platform.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return errors.New("invalid JSON body")
@@ -172,7 +174,7 @@ func (s *Service) fenceHolds(w http.ResponseWriter, ctx context.Context, snap ac
 }
 
 func (s *Service) internal(w http.ResponseWriter, err error) {
-	log.Printf("issues: %v", err)
+	slog.Error("issues", "error_class", platform.ErrorClass(err))
 	http.Error(w, "temporarily unavailable", http.StatusInternalServerError)
 }
 
@@ -230,7 +232,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		http.Error(sw, idempotencyKeyRequired, http.StatusBadRequest)
 		return
 	}
-	s.writeResult(w, s.commands().CreateIssue(r.Context(), application.CreateIssueInput{UserID: userID, RepoID: repoID, Key: key, Draft: d}))
+	res := s.commands().CreateIssue(r.Context(), application.CreateIssueInput{UserID: userID, RepoID: repoID, Key: key, Draft: d})
+	s.Metrics.record("create", res)
+	s.writeResult(w, res)
 }
 
 // update answers POST /api/repositories/{id}/issues/{number}/updates: it parses the request, runs
@@ -262,7 +266,9 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		http.Error(sw, idempotencyKeyRequired, http.StatusBadRequest)
 		return
 	}
-	s.writeResult(w, s.commands().UpdateIssue(r.Context(), application.UpdateIssueInput{UserID: userID, RepoID: repoID, Number: number, Key: key, Draft: d}))
+	res := s.commands().UpdateIssue(r.Context(), application.UpdateIssueInput{UserID: userID, RepoID: repoID, Number: number, Key: key, Draft: d})
+	s.Metrics.record("update", res)
+	s.writeResult(w, res)
 }
 
 func (s *Service) commands() *application.Commands {
@@ -344,6 +350,7 @@ const idempotencyKeyRequired = "an Idempotency-Key header of 1 to 128 letters, d
 // recheck answers POST /api/write-operations/{id}/recheck: it decodes the body strictly before loading anything, runs
 // application.RecheckOperation and maps its result.
 func (s *Service) recheck(w http.ResponseWriter, r *http.Request) {
+	defer s.Metrics.observeRecheck(time.Now())
 	var in struct {
 		IssueNumber int64 `json:"issueNumber"`
 	}
@@ -357,5 +364,7 @@ func (s *Service) recheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	s.writeResult(w, s.commands().RecheckOperation(r.Context(), application.RecheckOperationInput{UserID: userID, OperationID: opID, IssueNumber: in.IssueNumber}))
+	res := s.commands().RecheckOperation(r.Context(), application.RecheckOperationInput{UserID: userID, OperationID: opID, IssueNumber: in.IssueNumber})
+	s.Metrics.record("recheck", res)
+	s.writeResult(w, res)
 }

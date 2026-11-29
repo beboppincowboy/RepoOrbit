@@ -178,6 +178,53 @@ test('rate limited and awaiting states show their banners', async ({ page }) => 
   await expect.poll(() => calls.overview, { timeout: 15_000 }).toBeGreaterThan(before + 1);
 });
 
+const emptyActivity = { synchronized: false, issues: null, pullRequests: null, releases: null, reviews: null, comments: null, issueEvents: null };
+const unimported = { value: null, coverage: missing('not_synchronized') };
+const noFigures = {
+  openIssues: unimported, staleOpenIssues: unimported, pullRequestsMerged: unimported, activeBotContributors: unimported,
+  firstResponseTime: { seconds: null, sampleSize: null, coverage: missing('not_synchronized') },
+  mergeTime: { seconds: null, sampleSize: null, coverage: missing('not_synchronized') },
+  contributorsCoverage: missing('not_synchronized'), contributors: [], timeline: [], daily: days(30, false), eventsCoveredFrom: null,
+};
+const firstImport = stream({ phase: 'backfill', lastSuccessAt: null });
+const importing = {
+  synchronized: false, issues: firstImport, pullRequests: firstImport, releases: firstImport,
+  reviews: { ...child, complete: false, pendingChildren: 100, lastSuccessAt: null }, comments: null,
+  issueEvents: { traversal: firstImport, historicalGap: false },
+};
+
+for (const [name, data, shown] of [
+  ['a first import in progress is not reported as not started',
+    { ...noFigures, activity: activity(importing) },
+    'First import is in progress. Figures show — until it finishes.'],
+  ['covered figures beside unimported ones show partial coverage',
+    { mergeTime: noFigures.mergeTime, firstResponseTime: { seconds: 120, sampleSize: 1, coverage: covered }, activity: activity({ ...importing, issues: stream() }) },
+    'Some activity has not finished its first import'],
+  ['an unselected repository says it is not selected',
+    { ...noFigures, syncState: 'not-synchronized', activity: activity(emptyActivity) },
+    'This repository is not selected for sync. Figures show — until data exists.'],
+  ['a rate limit before any finished import does not claim saved data',
+    { ...noFigures, activity: activity({ ...importing, issues: stream({ phase: 'backfill', lastSuccessAt: null, failureCode: 'rate_limited' }) }) },
+    /Rate limited\. No import has finished yet; next retry/],
+  ['a rate limit on review imports shows its retry time',
+    { activity: activity({ synchronized: false, reviews: { ...child, complete: false, failureCode: 'rate_limited', nextAttemptAt: '2026-11-17T14:32:00Z' } }) },
+    /Rate limited\. Showing the last good data from .+; next retry/],
+] as const) {
+  test(name, async ({ page }) => {
+    await mockWorkspace(page, () => overview(data));
+    await page.goto('/workspace/1');
+    await expect(page.getByRole('status').filter({ hasText: shown })).toBeVisible();
+    await expect(page.getByText('First sync has not started')).toHaveCount(0);
+  });
+}
+
+test('imported figures are not reported as a first sync that has not started', async ({ page }) => {
+  await mockWorkspace(page, () => overview({ firstResponseTime: { seconds: 120, sampleSize: 1, coverage: covered }, activity: activity({ synchronized: false }) }));
+  await page.goto('/workspace/1');
+  await expect(page.getByRole('region', { name: 'Repository metrics' })).toBeVisible();
+  await expect(page.getByText('First sync has not started')).toHaveCount(0);
+});
+
 test('polls while syncing and stops once settled', async ({ page }) => {
   let syncing = true;
   const calls = await mockWorkspace(page, () => overview({ activity: activity({ synchronized: !syncing, issues: stream({ jobState: syncing ? 'running' : 'queued', phase: syncing ? 'backfill' : 'current' }) }) }));

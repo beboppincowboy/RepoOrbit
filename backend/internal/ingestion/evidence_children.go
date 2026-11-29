@@ -46,7 +46,7 @@ func (d *Deps) syncChild(ctx context.Context, job jobs.Job, fence jobs.ClaimFenc
 		return err
 	}
 	started := d.Clock.Now()
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(token string, repo githubapp.Repo) (any, error) {
+	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
 		f, ok := d.GitHub.(reviewFetcher)
 		if !ok {
 			return nil, errors.New("reviews unavailable")

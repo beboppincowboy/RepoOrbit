@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const maxAttempts = 5
@@ -76,6 +77,7 @@ func (w *Worker) claim(ctx context.Context) (Job, bool, error) {
 	if err != nil {
 		return Job{}, false, err
 	}
+	w.Metrics.claim(Kind(r.Kind))
 	return Job{ID: r.ID, Kind: Kind(r.Kind), Key: r.Key, Generation: r.Generation, Attempt: int(r.Attempts) + 1}, true, nil
 }
 
@@ -127,7 +129,7 @@ func (w *Worker) runOnce(ctx context.Context) (bool, error) {
 // generation and lease, so a worker that lost its claim changes nothing. hard is cancelled to force shutdown.
 func (w *Worker) execute(hard context.Context, j Job) {
 	started := w.now()
-	jctx, cancel := context.WithCancelCause(hard)
+	jctx, cancel := context.WithCancelCause(platform.WithJobKind(hard, metricKind(j.Kind)))
 	defer cancel(nil)
 	stop := make(chan struct{})
 	var hb sync.WaitGroup
@@ -158,9 +160,43 @@ func (w *Worker) execute(hard context.Context, j Job) {
 
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(hard), 10*time.Second)
 	defer fcancel()
-	if ferr := w.finish(fctx, hard, j, err, context.Cause(jctx)); ferr != nil {
-		// The lease will lapse and the job is reclaimed; nothing else is safe to do.
-		slog.Error("job outcome not recorded", "kind", j.Kind, "key", j.Key, "error", ferr)
+	outcome, ferr := w.finish(fctx, j, err, context.Cause(jctx), hard.Err())
+	if ferr != nil {
+		slog.Error("job outcome not recorded", "kind", metricKind(j.Kind), "error_class", platform.ErrorClass(ferr))
+	}
+	duration := w.now().Sub(started)
+	w.Metrics.finish(j.Kind, outcome, duration)
+	fields := []any{"kind", metricKind(j.Kind), "attempt", j.Attempt, "duration_seconds", duration.Seconds(), "outcome", outcome}
+	var d *Defer
+	if outcome == "defer" && errors.As(err, &d) {
+		why, delay := deferReason(d.Reason), max(0, d.RetryAt.Sub(w.now()))
+		w.Metrics.deferred(j.Kind, why, delay)
+		fields = append(fields, "reason", why, "delay_seconds", delay.Seconds())
+	}
+	slog.Info("job executed", fields...)
+}
+
+// metricKind bounds a job kind for log fields and metric labels.
+func metricKind(kind Kind) string {
+	switch kind {
+	case KindRepoMetadataRefresh, KindActivityIssues, KindActivityPullRequests, KindActivityReviews, KindActivityComments,
+		KindActivityReleases, KindActivityIssueEvents, KindActivityActions, KindActivityDeployments, KindActivityCleanup,
+		KindStarReconcile, KindStatusLabelCleanup:
+		return string(kind)
+	default:
+		return "other"
+	}
+}
+
+// deferReason bounds a handler's defer reason for log fields and metric labels.
+func deferReason(reason string) string {
+	switch reason {
+	case "continue", "rate_limited", "access_changed", "access_unverified", "upstream_error", "visibility_changed":
+		return reason
+	case "rate limited": // the star reconciliation spells it with a space
+		return "rate_limited"
+	default:
+		return "other"
 	}
 }
 
@@ -185,7 +221,8 @@ func reason(err error) string {
 	return s
 }
 
-func (w *Worker) finish(ctx, hard context.Context, j Job, err error, cause error) error {
+// finish records the transition for an ended attempt and returns the outcome it recorded, so logs and metrics match it.
+func (w *Worker) finish(ctx context.Context, j Job, err, cause, shutdown error) (string, error) {
 	q := db.New(w.Pool)
 	now := w.now()
 	var d *Defer
@@ -193,30 +230,46 @@ func (w *Worker) finish(ctx, hard context.Context, j Job, err error, cause error
 	var perm permanent
 	var n int64
 	var e error
+	var outcome string
 	switch {
 	case err == nil:
+		outcome = "succeeded"
 		if n, e = q.DeleteFinishedJob(ctx, db.DeleteFinishedJobParams{ID: j.ID, Generation: j.Generation, Now: ts(now)}); e == nil && n == 0 {
 			// Intent arrived during execution (pending), or the claim is lost; the guarded follow-up tells them apart.
-			_, e = q.FollowUpJob(ctx, db.FollowUpJobParams{ID: j.ID, Generation: j.Generation, Now: ts(now)})
+			n, e = q.FollowUpJob(ctx, db.FollowUpJobParams{ID: j.ID, Generation: j.Generation, Now: ts(now)})
 		}
 	case errors.Is(err, ErrLostClaim) || errors.Is(cause, ErrLostClaim):
-		return nil // someone else owns the job now
-	case hard.Err() != nil:
+		return "lease_lost", nil // someone else owns the job now
+	case shutdown != nil:
+		outcome = "release"
 		// Forced shutdown: hand the job back without spending an attempt.
-		_, e = q.ReleaseJob(ctx, db.ReleaseJobParams{ID: j.ID, Generation: j.Generation, Now: ts(now)})
+		n, e = q.ReleaseJob(ctx, db.ReleaseJobParams{ID: j.ID, Generation: j.Generation, Now: ts(now)})
 	case errors.As(err, &d):
-		_, e = q.DeferJob(ctx, db.DeferJobParams{ID: j.ID, Generation: j.Generation, RunAt: ts(d.RetryAt), Reason: reason(err), Now: ts(now)})
+		outcome = "defer"
+		n, e = q.DeferJob(ctx, db.DeferJobParams{ID: j.ID, Generation: j.Generation, RunAt: ts(d.RetryAt), Reason: reason(err), Now: ts(now)})
 	case errors.As(err, &p):
-		_, e = q.PauseJob(ctx, db.PauseJobParams{ID: j.ID, Generation: j.Generation, Reason: reason(err), Now: ts(now)})
+		outcome = "pause"
+		n, e = q.PauseJob(ctx, db.PauseJobParams{ID: j.ID, Generation: j.Generation, Reason: reason(err), Now: ts(now)})
 	case errors.As(err, &perm):
-		_, e = q.KillJob(ctx, db.KillJobParams{ID: j.ID, Generation: j.Generation, Reason: reason(err), Now: ts(now)})
+		outcome = "dead"
+		n, e = q.KillJob(ctx, db.KillJobParams{ID: j.ID, Generation: j.Generation, Reason: reason(err), Now: ts(now)})
 	default:
+		outcome = "retry"
+		if j.Attempt >= maxAttempts {
+			outcome = "dead" // RetryJob kills a job with no attempts left
+		}
 		if errors.Is(cause, errTimeout) {
 			err = errTimeout
 		}
-		_, e = q.RetryJob(ctx, db.RetryJobParams{ID: j.ID, Generation: j.Generation, MaxAttempts: maxAttempts, RunAt: ts(now.Add(w.backoff(j.Attempt))), Reason: reason(err), Now: ts(now)})
+		n, e = q.RetryJob(ctx, db.RetryJobParams{ID: j.ID, Generation: j.Generation, MaxAttempts: maxAttempts, RunAt: ts(now.Add(w.backoff(j.Attempt))), Reason: reason(err), Now: ts(now)})
 	}
-	return e
+	switch {
+	case e != nil:
+		return "record_failed", e
+	case n == 0:
+		return "lease_lost", nil // the guarded write matched nothing
+	}
+	return outcome, nil
 }
 
 // Run claims and runs jobs until ctx is cancelled, then waits up to ShutdownGrace (default 30s) for in-flight
@@ -259,7 +312,7 @@ func (w *Worker) startOne(ctx, hard context.Context, slots, finished chan struct
 	if err != nil || !found {
 		<-slots
 		if err != nil && ctx.Err() == nil {
-			slog.Error("job claim failed", "error", err)
+			slog.Error("job claim failed", "error_class", platform.ErrorClass(err))
 		}
 		return false
 	}

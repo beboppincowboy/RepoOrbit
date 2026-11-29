@@ -240,6 +240,38 @@ func (q *Queries) PauseJob(ctx context.Context, arg PauseJobParams) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const queueMetrics = `-- name: QueueMetrics :many
+SELECT state, count(*)::bigint AS depth,
+       COALESCE(EXTRACT(EPOCH FROM (now() - min(run_at) FILTER (WHERE state = 'queued'))), 0)::double precision AS oldest_age_seconds
+FROM jobs GROUP BY state
+`
+
+type QueueMetricsRow struct {
+	State            string
+	Depth            int64
+	OldestAgeSeconds float64
+}
+
+func (q *Queries) QueueMetrics(ctx context.Context) ([]QueueMetricsRow, error) {
+	rows, err := q.db.Query(ctx, queueMetrics)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QueueMetricsRow
+	for rows.Next() {
+		var i QueueMetricsRow
+		if err := rows.Scan(&i.State, &i.Depth, &i.OldestAgeSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const releaseJob = `-- name: ReleaseJob :execrows
 UPDATE jobs SET state = 'queued', run_at = $3, lease_until = NULL, updated_at = now()
 WHERE id = $1 AND generation = $2 AND state = 'running'

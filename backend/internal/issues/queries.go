@@ -13,6 +13,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/accessfence"
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
+	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/application"
 	"github.com/repoorbit/repoorbit/backend/internal/issues/domain"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
@@ -83,7 +84,7 @@ func (s *Service) assignees(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	logins, err := s.GitHub.ListAssignees(r.Context(), token, d.Repo.FullName)
+	logins, err := s.GitHub.ListAssignees(githubapp.WithCredentialContext(r.Context(), "user", userID), token, d.Repo.FullName)
 	if err != nil {
 		s.upstream(w, r.Context(), userID, err)
 		return
@@ -200,7 +201,7 @@ func (s *Service) statusLabelState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		exists, err := application.MapConcurrent(r.Context(), statusLabels, func(ctx context.Context, l domain.StatusLabel) (bool, error) {
-			return s.GitHub.LabelExists(ctx, token, d.Repo.FullName, l.Name)
+			return s.GitHub.LabelExists(githubapp.WithCredentialContext(ctx, "user", userID), token, d.Repo.FullName, l.Name)
 		})
 		if err != nil {
 			s.upstream(w, r.Context(), userID, err)

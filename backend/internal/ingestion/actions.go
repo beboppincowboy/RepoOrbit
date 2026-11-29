@@ -81,7 +81,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	}
 	started := d.Clock.Now()
 	committed, denied := false, false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(token string, repo githubapp.Repo) (any, error) {
+	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
 		p, fetchErr := fetchDeliveryPage(ctx, fetcher, token, repo.FullName, stage, query, boundary)
 		if fetchErr == nil && p.next != "" && p.next == query {
 			fetchErr = errors.New("cyclic delivery pagination")

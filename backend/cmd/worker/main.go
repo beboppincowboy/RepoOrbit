@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
@@ -36,6 +39,7 @@ func (s starRefresher) StoreStars(ctx context.Context, tx pgx.Tx, userID int64, 
 }
 
 func main() {
+	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
 	cfg, err := platform.LoadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -47,6 +51,9 @@ func main() {
 		log.Fatalf("database unavailable: %v", err)
 	}
 	defer pool.Close()
+	registry := prometheus.NewRegistry()
+	workerMetrics := jobs.NewMetrics(registry, pool)
+	ingestion.RegisterSyncMetrics(registry, pool)
 	// Demo mode performs no remote ingestion: the worker stays healthy and idle.
 	done := make(chan struct{})
 	if cfg.Demo {
@@ -54,30 +61,34 @@ func main() {
 	} else {
 		queries := db.New(pool)
 		gh := githubapp.New(cfg.ClientID, cfg.ClientSecret, cfg.GitHubURL, cfg.GitHubAPIURL, cfg.AppURL+"/auth/github/callback")
+		gh.HTTP.Transport = githubapp.NewTelemetry(registry, gh.HTTP.Transport)
 		authSvc := &auth.Service{Pool: pool, Queries: queries, GitHub: gh, Key: cfg.TokenKey}
 		repos := &repositories.Service{Queries: queries, Pool: pool, GitHub: gh, TokenSource: authSvc, AppURL: cfg.AppURL}
 		repos.OnEligibilityChange = func(ctx context.Context, tx pgx.Tx, userID int64) error {
 			return ingestion.RecheckEligibility(ctx, tx, userID, time.Now())
 		}
 		clock := jobs.SystemClock{}
-		worker := &jobs.Worker{Pool: pool, Clock: clock}
+		worker := &jobs.Worker{Pool: pool, Clock: clock, Metrics: workerMetrics}
 		(&ingestion.Deps{Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey)}).Register(worker)
 		ingestion.StartScheduler(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
 		// Selections made before durable scheduling existed get work too; the queue coalesces repeats.
 		if n, err := ingestion.ReconcileSelections(ctx, pool); err != nil {
-			log.Printf("startup reconcile failed (will retry via the periodic scheduler): %v", err)
+			slog.Error("startup reconcile failed", "error_class", platform.ErrorClass(err))
 		} else {
-			log.Printf("startup reconcile scheduled %d repositories", n)
+			slog.Info("startup reconcile scheduled repositories", "count", n)
 		}
 		go func() {
 			defer close(done)
 			if err := worker.Run(ctx); err != nil {
-				log.Printf("worker stopped: %v", err)
+				slog.Error("worker stopped", "error_class", platform.ErrorClass(err))
 				stop()
 			}
 		}()
 	}
-	srv := &http.Server{Addr: ":8081", Handler: platform.Health(pool), ReadHeaderTimeout: 5 * time.Second}
+	internal := http.NewServeMux()
+	internal.Handle("/metrics", jobs.MetricsHandler(registry))
+	internal.Handle("/", platform.Health(pool))
+	srv := &http.Server{Addr: ":8081", Handler: internal, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Print(err)

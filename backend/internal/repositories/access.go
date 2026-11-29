@@ -5,7 +5,7 @@ package repositories
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +13,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const (
@@ -94,7 +95,7 @@ func (s *Service) prepare(ctx context.Context, userID int64, fresh bool) (token 
 	case errors.Is(err, auth.ErrUnauthenticated):
 		return "", nil, &Decision{}
 	case err != nil:
-		log.Printf("repositories: token unavailable: %v", err)
+		slog.Error("repositories: token unavailable", "error_class", platform.ErrorClass(err))
 		return "", nil, &Decision{Unverified: true}
 	}
 	set = s.visibility.visible(ctx, s, userID, token, fresh)
@@ -108,7 +109,7 @@ func (s *Service) prepare(ctx context.Context, userID int64, fresh bool) (token 
 func (s *Service) revoke(ctx context.Context, userID int64) {
 	s.visibility.invalidate(userID)
 	if err := s.TokenSource.Revoke(ctx, userID); err != nil {
-		log.Printf("repositories: revoke failed: %v", err)
+		slog.Error("repositories: revoke failed", "error_class", platform.ErrorClass(err))
 	}
 }
 
@@ -176,7 +177,7 @@ func (s *Service) CheckOne(ctx context.Context, userID, id int64, fresh bool) De
 
 // lookupOne asks GitHub about one repository that is not in the visible set.
 func (s *Service) lookupOne(ctx context.Context, userID int64, token string, set *visibleSet, id int64) Decision {
-	r, err := s.GitHub.FetchRepo(ctx, token, id)
+	r, err := s.GitHub.FetchRepo(githubapp.WithCredentialContext(ctx, "user", userID), token, id)
 	var apiErr *githubapp.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.Unauthorized():

@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"errors"
-	"log"
+	"log/slog"
 	"reflect"
 	"slices"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/accessfence"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // AppInventory obtains a complete, authenticated app-wide installation/repository inventory.
@@ -50,7 +51,7 @@ func (d *Deps) CleanupPrivate(ctx context.Context, job jobs.Job, fence jobs.Clai
 		}); errors.Is(err, jobs.ErrLostClaim) {
 			return err
 		} else if err != nil {
-			log.Printf("ingestion: cleanup draft wipe for repository %d: %v", repoID, err)
+			slog.Error("ingestion: cleanup draft wipe", "error_class", platform.ErrorClass(err))
 		}
 		if at.IsZero() {
 			at = d.Clock.Now().Add(time.Minute)

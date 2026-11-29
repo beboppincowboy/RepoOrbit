@@ -60,6 +60,23 @@ docker compose up --build
 
 Open [RepoOrbit](http://localhost:3000). With GitHub credentials unset, the app runs in Demo mode against seeded PostgreSQL data. The database persists in a Docker volume.
 
+### Metrics
+
+Compose exposes Prometheus metrics only inside its network: the API at `api:8082/metrics` and the worker at `worker:8081/metrics`. For a local scrape without publishing a port, run:
+
+```sh
+docker compose exec api wget -qO- http://localhost:8082/metrics
+docker compose exec worker wget -qO- http://localhost:8081/metrics
+```
+
+Outside Compose, set `METRICS_ADDR` to enable the API's separate listener; leave it empty to disable it. Keep both listeners on a trusted internal network. Demo mode makes no GitHub calls, so it has no GitHub request series.
+
+To find what slows ingestion, group `repoorbit_github_requests_total` by `job_kind` and `endpoint_family` (`job_kind="none"` is work outside a job), and compare the `_count` and `_sum` of `repoorbit_jobs_defer_delay_seconds` by `reason`: how often jobs were put off and for how long they asked to wait. `continue` is normal pagination.
+
+`repoorbit_github_quota_remaining_ratio` is the share of a rate limit left after each response, by credential type; observations in the low buckets mean some credential is close to its limit. The worker also reports sync coverage and lag for selected repositories: `repoorbit_sync_streams` (by resource, state and last failure), `repoorbit_sync_streams_never_succeeded`, `repoorbit_sync_oldest_success_age_seconds` and `repoorbit_sync_pending_children`.
+
+For ingestion planning, scrape both processes and compare GitHub request rates by `endpoint_family` and `credential_kind`, including `403_ratelimit` and `429` outcomes. The ingestion plan requires seven days of live observations after the relevant changes before deciding whether to enable adaptive cadence; a missing series is not evidence of zero quota consumption elsewhere.
+
 ### Connect GitHub
 
 1. Register a GitHub App. Use `http://localhost:3000/auth/github/callback` as its authorization callback and `http://localhost:3000/auth/github/installed` as its setup URL. Enable expiring user tokens and redirect on update, leave "Request user authorization (OAuth) during installation" unticked, and allow installation on any account.

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +12,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/accessfence"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 var (
@@ -140,7 +141,7 @@ func (s *Service) connectInstallation(ctx context.Context, userID, installationI
 	for _, in := range installs {
 		if in.ID == installationID {
 			if err := s.storeInstallation(ctx, userID, in); err != nil {
-				log.Printf("repositories: store installation: %v", err)
+				slog.Error("repositories: store installation", "error_class", platform.ErrorClass(err))
 				return "failed"
 			}
 			s.visibility.invalidate(userID)

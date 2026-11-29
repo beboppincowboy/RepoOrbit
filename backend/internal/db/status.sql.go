@@ -165,3 +165,87 @@ func (q *Queries) SuspendUnstarredFollows(ctx context.Context, arg SuspendUnstar
 	_, err := q.db.Exec(ctx, suspendUnstarredFollows, arg.UserID, arg.Now)
 	return err
 }
+
+const syncPendingChildMetrics = `-- name: SyncPendingChildMetrics :many
+SELECT c.resource, count(*)::bigint AS pending
+FROM activity_children c
+WHERE NOT c.complete AND EXISTS (SELECT 1 FROM selections s JOIN repositories r ON r.id = s.repository_id
+  WHERE s.repository_id = c.repository_id AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo))
+GROUP BY 1
+`
+
+type SyncPendingChildMetricsRow struct {
+	Resource string
+	Pending  int64
+}
+
+// Child scans (per pull request or issue) not yet complete, for repositories still being synchronized.
+func (q *Queries) SyncPendingChildMetrics(ctx context.Context) ([]SyncPendingChildMetricsRow, error) {
+	rows, err := q.db.Query(ctx, syncPendingChildMetrics)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SyncPendingChildMetricsRow
+	for rows.Next() {
+		var i SyncPendingChildMetricsRow
+		if err := rows.Scan(&i.Resource, &i.Pending); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const syncStreamMetrics = `-- name: SyncStreamMetrics :many
+SELECT a.resource,
+       (CASE WHEN a.resource = 'pull_requests' AND a.last_error_code = 'pull_requests_disabled' THEN 'disabled' ELSE a.phase END)::text AS state,
+       COALESCE(a.last_error_code, '')::text AS error_code,
+       count(*)::bigint AS streams,
+       count(*) FILTER (WHERE a.last_success_at IS NULL)::bigint AS never_succeeded,
+       COALESCE(EXTRACT(EPOCH FROM (now() - min(a.last_success_at))), 0)::double precision AS oldest_success_age_seconds
+FROM activity_resources a
+WHERE EXISTS (SELECT 1 FROM selections s JOIN repositories r ON r.id = s.repository_id
+  WHERE s.repository_id = a.repository_id AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo))
+GROUP BY 1, 2, 3
+`
+
+type SyncStreamMetricsRow struct {
+	Resource                string
+	State                   string
+	ErrorCode               string
+	Streams                 int64
+	NeverSucceeded          int64
+	OldestSuccessAgeSeconds float64
+}
+
+// Activity streams of repositories still being synchronized, grouped for one metrics scrape.
+func (q *Queries) SyncStreamMetrics(ctx context.Context) ([]SyncStreamMetricsRow, error) {
+	rows, err := q.db.Query(ctx, syncStreamMetrics)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SyncStreamMetricsRow
+	for rows.Next() {
+		var i SyncStreamMetricsRow
+		if err := rows.Scan(
+			&i.Resource,
+			&i.State,
+			&i.ErrorCode,
+			&i.Streams,
+			&i.NeverSucceeded,
+			&i.OldestSuccessAgeSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

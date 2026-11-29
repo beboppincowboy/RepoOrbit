@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +12,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 const (
@@ -98,7 +99,7 @@ func (s *Service) FetchStars(ctx context.Context, userID int64) (StarFetch, erro
 		return StarFetch{}, ErrSignedOut
 	}
 	if err != nil {
-		log.Printf("repositories: token unavailable: %v", err)
+		slog.Error("repositories: token unavailable", "error_class", platform.ErrorClass(err))
 		return StarFetch{}, nil
 	}
 	var all []githubapp.Repo

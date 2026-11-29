@@ -3,12 +3,13 @@ package ingestion
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // credentialThrottledUntil is the time before which no job may use userID's credential, or the zero time when it is
@@ -21,7 +22,7 @@ func credentialThrottledUntil(ctx context.Context, q *db.Queries, userID int64) 
 	t, err := q.GetCredentialThrottle(ctx, userID)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			log.Printf("ingestion: read credential throttle: %v", err)
+			slog.Error("ingestion: read credential throttle", "error_class", platform.ErrorClass(err))
 		}
 		return time.Time{}
 	}
@@ -35,7 +36,7 @@ func throttleCredential(ctx context.Context, q *db.Queries, userID int64, until 
 		return
 	}
 	if err := q.SetCredentialThrottle(ctx, db.SetCredentialThrottleParams{UserID: userID, RetryAfter: pgtype.Timestamptz{Time: until, Valid: true}}); err != nil {
-		log.Printf("ingestion: record credential throttle: %v", err)
+		slog.Error("ingestion: record credential throttle", "error_class", platform.ErrorClass(err))
 	}
 }
 

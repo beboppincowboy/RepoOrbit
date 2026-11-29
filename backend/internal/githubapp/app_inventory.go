@@ -33,7 +33,7 @@ func (c *Client) AppInventory(ctx context.Context, key *rsa.PrivateKey) (map[int
 	result := map[int64][]int64{}
 	for p := 1; ; p++ {
 		var installs []installation
-		next, err := c.inventoryRequest(ctx, http.MethodGet, jwt, fmt.Sprintf("/app/installations?per_page=100&page=%d", p), &installs)
+		next, err := c.inventoryRequest(WithCredentialContext(ctx, "app_jwt", 0), http.MethodGet, jwt, fmt.Sprintf("/app/installations?per_page=100&page=%d", p), &installs)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +61,7 @@ func (c *Client) AppInventory(ctx context.Context, key *rsa.PrivateKey) (map[int
 						ID int64 `json:"id"`
 					} `json:"repositories"`
 				}
-				more, e := c.inventoryRequest(ctx, http.MethodGet, token.Value, fmt.Sprintf("/installation/repositories?per_page=100&page=%d", rp), &out)
+				more, e := c.inventoryRequest(WithCredentialContext(ctx, "installation", in.ID), http.MethodGet, token.Value, fmt.Sprintf("/installation/repositories?per_page=100&page=%d", rp), &out)
 				if e != nil {
 					return nil, e
 				}
@@ -122,7 +122,7 @@ type installationToken struct {
 
 func (c *Client) requestInstallationToken(ctx context.Context, jwt string, id int64) (installationToken, error) {
 	var token installationToken
-	_, err := c.inventoryRequest(ctx, http.MethodPost, jwt, fmt.Sprintf("/app/installations/%d/access_tokens", id), &token)
+	_, err := c.inventoryRequest(WithCredentialContext(ctx, "app_jwt", 0), http.MethodPost, jwt, fmt.Sprintf("/app/installations/%d/access_tokens", id), &token)
 	if err == nil && token.Value == "" {
 		err = fmt.Errorf("github app: invalid installation token")
 	}
@@ -212,7 +212,7 @@ func (c *Client) RepositoryInstallationGrant(ctx context.Context, key *rsa.Priva
 		Suspended   json.RawMessage   `json:"suspended_at"`
 		Permissions map[string]string `json:"permissions"`
 	}
-	_, err = c.inventoryRequest(ctx, http.MethodGet, jwt, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/installation", &installation)
+	_, err = c.inventoryRequest(WithCredentialContext(ctx, "app_jwt", 0), http.MethodGet, jwt, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/installation", &installation)
 	if err != nil {
 		var api *APIError
 		if errors.As(err, &api) && api.NotFound() {

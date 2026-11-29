@@ -17,6 +17,7 @@ services:
     command: ["/app/api"]
     environment: &app-env
       DATABASE_URL: postgres://repoorbit:repoorbit@db:5432/repoorbit?sslmode=disable
+      METRICS_ADDR: ":8082"
       # Leave the GitHub values empty for Demo mode. Setting one without the other stops startup.
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}

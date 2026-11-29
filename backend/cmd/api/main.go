@@ -3,13 +3,18 @@ package main
 import (
 	"context"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	graph "github.com/repoorbit/repoorbit/backend/graphql"
 	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/db"
@@ -22,6 +27,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
 	cfg, err := platform.LoadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -42,11 +48,14 @@ func main() {
 	}
 	defer pool.Close()
 	queries := db.New(pool)
+	registry := prometheus.NewRegistry()
+	observeHTTP := platform.HTTPMetrics(registry)
 	authHandler := &auth.Handler{Demo: cfg.Demo, AppURL: cfg.AppURL}
 	resolver := &graph.Resolver{Queries: queries, Demo: cfg.Demo, DemoPool: pool}
 	var repoAPI, webhooks http.Handler
 	if !cfg.Demo {
 		gh := githubapp.New(cfg.ClientID, cfg.ClientSecret, cfg.GitHubURL, cfg.GitHubAPIURL, cfg.AppURL+"/auth/github/callback")
+		gh.HTTP.Transport = githubapp.NewTelemetry(registry, gh.HTTP.Transport)
 		authHandler.Service = &auth.Service{Pool: pool, Queries: queries, GitHub: gh, Key: cfg.TokenKey}
 		repos := &repositories.Service{Queries: queries, Pool: pool, GitHub: gh, TokenSource: authHandler.Service, AppURL: cfg.AppURL}
 		// A selection and its durable refresh intent commit together.
@@ -71,10 +80,11 @@ func main() {
 		authHandler.Installed = http.HandlerFunc(repos.Installed)
 		api := http.NewServeMux()
 		api.Handle("/api/", repos.Routes())
-		(&issues.Service{Pool: pool, Queries: queries, GitHub: gh, Access: repos, GitHubURL: cfg.GitHubURL}).Register(api)
-		resolver.RepoAccess, repoAPI = repos, authHandler.Protect(api)
+		(&issues.Service{Pool: pool, Queries: queries, GitHub: gh, Access: repos, GitHubURL: cfg.GitHubURL, Metrics: issues.NewMetrics(registry)}).Register(api)
+		resolver.RepoAccess, repoAPI = repos, platform.MatchRoute(api, authHandler.Protect(platform.CaptureRoute(api)))
 	}
 	router := chi.NewRouter()
+	router.Use(platform.DiscardRequestID, middleware.RequestID, platform.AccessLog(observeHTTP))
 	router.Mount("/", platform.Health(pool))
 	router.Mount("/auth", authHandler.Routes())
 	if repoAPI != nil {
@@ -86,6 +96,18 @@ func main() {
 	}
 	router.Handle("/graphql", authHandler.Protect(graph.Server(resolver)))
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: router, ReadHeaderTimeout: 5 * time.Second}
+	var metricsServer *http.Server
+	if cfg.MetricsAddr != "" {
+		metricsMux := http.NewServeMux()
+		metricsMux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+		metricsServer = &http.Server{Addr: cfg.MetricsAddr, Handler: metricsMux, ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("metrics listener stopped", "error_class", "listener_error", "addr", cfg.MetricsAddr)
+				stop()
+			}
+		}()
+	}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Print(err)
@@ -96,4 +118,7 @@ func main() {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
+	if metricsServer != nil {
+		_ = metricsServer.Shutdown(shutdown)
+	}
 }

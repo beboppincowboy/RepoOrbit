@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 // isStatusLabel matches SQL status_label_rank: the three status labels of ADR 0003, case-insensitively.
@@ -82,7 +83,7 @@ func (d *Deps) githubError(installation int64, token string, err error) error {
 	case isAPI && api.RateLimited():
 		return &jobs.Defer{RetryAt: api.RetryAt, Reason: CodeRateLimited}
 	case errors.As(err, &transport), isAPI && (api.Unauthorized() || api.Status >= 500):
-		log.Printf("ingestion: status cleanup deferred: %v", err)
+		slog.Error("ingestion: status cleanup deferred", "error_class", platform.ErrorClass(err))
 		return &jobs.Defer{RetryAt: d.Clock.Now().Add(cleanupRetry), Reason: CodeUpstream}
 	}
 	return fmt.Errorf("status cleanup: %w", err)
@@ -126,7 +127,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 	}
 	// The stored name may be stale (a rename or transfer): read the repository by ID, so every write below goes to this
 	// repository's live name.
-	repo, err := client.FetchRepo(ctx, token, repoID)
+	repo, err := client.FetchRepo(githubapp.WithCredentialContext(ctx, "installation", installation), token, repoID)
 	var api *githubapp.APIError
 	if errors.As(err, &api) && api.NotFound() {
 		return nil
@@ -151,7 +152,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 	}
 	unresolved, progressed := false, false
 	for _, c := range candidates {
-		issue, err := client.FetchIssue(ctx, token, fullName, c.Number)
+		issue, err := client.FetchIssue(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number)
 		if errors.As(err, &api) && (api.NotFound() || api.Status == http.StatusGone) {
 			continue // missing or deleted; a deletion webhook or the next sync removes it
 		}
@@ -195,7 +196,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 			if err != nil {
 				return err
 			}
-			removeErr := client.RemoveLabel(ctx, token, fullName, c.Number, label)
+			removeErr := client.RemoveLabel(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number, label)
 			if errors.As(removeErr, &api) && api.RateLimited() {
 				// Stop the batch for the cooldown; this removal stays unknown and a later run resolves it.
 				return d.githubError(installation, token, removeErr)
@@ -203,7 +204,7 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 			removals = append(removals, removal{opID, label, removeErr})
 		}
 		if len(labels) > 0 {
-			if issue, err = client.FetchIssue(ctx, token, fullName, c.Number); err != nil {
+			if issue, err = client.FetchIssue(githubapp.WithCredentialContext(ctx, "installation", installation), token, fullName, c.Number); err != nil {
 				// The removals stay unknown; a later run finds the labels gone (or removes them again) and resolves them.
 				return d.githubError(installation, token, err)
 			}

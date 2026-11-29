@@ -42,7 +42,7 @@ type Tokens struct {
 
 // withHTTPClient makes the oauth2 library use c.HTTP.
 func (c *Client) withHTTPClient(ctx context.Context) context.Context {
-	return context.WithValue(ctx, oauth2.HTTPClient, c.HTTP)
+	return context.WithValue(WithCredentialContext(ctx, "oauth", 0), oauth2.HTTPClient, c.HTTP)
 }
 
 // AuthURL returns the GitHub authorization URL using PKCE. No scopes are requested; the app's permissions apply.
@@ -84,6 +84,7 @@ type User struct {
 }
 
 func (c *Client) FetchUser(ctx context.Context, accessToken string) (User, error) {
+	ctx = WithCredentialContext(ctx, "user", 0)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.APIURL+"/user", nil)
 	if err != nil {
 		return User{}, err
@@ -117,12 +118,18 @@ func (e *APIError) Error() string { return fmt.Sprintf("github: status %d", e.St
 
 func (e *APIError) Unauthorized() bool { return e.Status == http.StatusUnauthorized }
 func (e *APIError) NotFound() bool     { return e.Status == http.StatusNotFound }
+func (e *APIError) ServerError() bool  { return e.Status >= http.StatusInternalServerError }
 func (e *APIError) RateLimited() bool  { return !e.RetryAt.IsZero() }
+
+// rateLimitHeaders reports whether a 403's headers mark it as a rate limit.
+func rateLimitHeaders(h http.Header) bool {
+	return h.Get("X-RateLimit-Remaining") == "0" || h.Get("Retry-After") != ""
+}
 
 func apiError(resp *http.Response) *APIError {
 	e := &APIError{Status: resp.StatusCode}
 	h := resp.Header
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && (h.Get("X-RateLimit-Remaining") == "0" || h.Get("Retry-After") != "")) {
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && rateLimitHeaders(h)) {
 		e.RetryAt = time.Now().Add(time.Minute) // GitHub gave no usable time
 		if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil && secs > 0 {
 			e.RetryAt = time.Now().Add(time.Duration(secs) * time.Second)
@@ -190,6 +197,7 @@ func (c *Client) get(ctx context.Context, token, path string, out any) (hasNext 
 // FetchOwnedRepos lists one page of repositories the user owns. With a user-to-server token GitHub returns
 // only those the app can also reach (the intersection of user access and installations).
 func (c *Client) FetchOwnedRepos(ctx context.Context, token string, page, perPage int) (repos []Repo, hasNext bool, err error) {
+	ctx = WithCredentialContext(ctx, "user", 0)
 	var out []Repo
 	next, err := c.get(ctx, token, fmt.Sprintf("/user/repos?affiliation=owner&sort=full_name&per_page=%d&page=%d", perPage, page), &out)
 	if err == nil && out == nil {
@@ -200,6 +208,7 @@ func (c *Client) FetchOwnedRepos(ctx context.Context, token string, page, perPag
 
 // FetchInstallations lists one page of app installations the user can access.
 func (c *Client) FetchInstallations(ctx context.Context, token string, page int) (installs []Installation, hasNext bool, err error) {
+	ctx = WithCredentialContext(ctx, "user", 0)
 	var out struct {
 		Installations []Installation `json:"installations"`
 	}
@@ -212,6 +221,7 @@ func (c *Client) FetchInstallations(ctx context.Context, token string, page int)
 
 // FetchInstallationRepos lists one page of repositories the user can reach through an installation.
 func (c *Client) FetchInstallationRepos(ctx context.Context, token string, installationID int64, page int) (repos []Repo, hasNext bool, err error) {
+	ctx = WithCredentialContext(ctx, "user", 0)
 	var out struct {
 		Repositories []Repo `json:"repositories"`
 	}
@@ -231,6 +241,7 @@ func (c *Client) FetchRepo(ctx context.Context, token string, id int64) (Repo, e
 
 // FetchStarredRepos lists one page of repositories the user has starred.
 func (c *Client) FetchStarredRepos(ctx context.Context, token string, page, perPage int) (repos []Repo, hasNext bool, err error) {
+	ctx = WithCredentialContext(ctx, "user", 0)
 	var out []Repo
 	next, err := c.get(ctx, token, fmt.Sprintf("/user/starred?per_page=%d&page=%d", perPage, page), &out)
 	return out, next, err
