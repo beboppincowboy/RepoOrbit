@@ -31,6 +31,7 @@ type telemetryTransport struct {
 	duration    *prometheus.HistogramVec
 	rateLimited *prometheus.CounterVec
 	quota       *prometheus.HistogramVec
+	bodyWait    time.Duration // longest a 403 is held while looking for a secondary-limit message
 }
 
 // NewTelemetry wraps a transport and registers bounded GitHub request metrics.
@@ -41,6 +42,7 @@ func NewTelemetry(reg prometheus.Registerer, base http.RoundTripper) http.RoundT
 	labels := []string{"method", "endpoint_family", "credential_kind", "outcome", "job_kind"}
 	t := &telemetryTransport{
 		base:        base,
+		bodyWait:    time.Second,
 		requests:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_github_requests_total", Help: "GitHub HTTP requests by bounded endpoint and outcome."}, labels),
 		duration:    prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "repoorbit_github_request_duration_seconds", Help: "GitHub HTTP request duration."}, labels),
 		rateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "repoorbit_github_rate_limited_total", Help: "GitHub rate-limited responses."}, labels),
@@ -54,7 +56,9 @@ func NewTelemetry(reg prometheus.Registerer, base http.RoundTripper) http.RoundT
 
 func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
-	resp, err := t.base.RoundTrip(req)
+	// Cancelling is the only way to stop a read that has stalled; the context is released when the body closes.
+	ctx, cancel := context.WithCancel(req.Context())
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
 	kind, _ := req.Context().Value(credentialContextKey{}).(string)
 	if kind == "" {
 		kind = "unknown"
@@ -72,7 +76,7 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 			outcome = "304"
 		case resp.StatusCode == 429:
 			outcome = "429"
-		case resp.StatusCode == 403 && (rateLimitHeaders(resp.Header) || secondaryRateLimit(resp)):
+		case resp.StatusCode == 403 && (rateLimitHeaders(resp.Header) || t.secondaryRateLimit(resp, cancel)):
 			outcome = "403_ratelimit"
 		case resp.StatusCode == 403:
 			outcome = "403_permission"
@@ -88,6 +92,11 @@ func (t *telemetryTransport) RoundTrip(req *http.Request) (*http.Response, error
 			outcome = "other"
 		}
 		t.observeQuota(kind, resp.Header)
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body = cancelOnClose{resp.Body, cancel}
+	} else {
+		cancel()
 	}
 	labels := []string{method, endpointFamily(req.Method, req.URL.Path), kind, outcome, platform.JobKind(req.Context())}
 	t.requests.WithLabelValues(labels...).Inc()
@@ -197,13 +206,26 @@ func endpointFamily(method, path string) string {
 	return "other"
 }
 
-// secondaryRateLimit inspects a bounded prefix without removing it from the caller's response.
-func secondaryRateLimit(resp *http.Response) bool {
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// secondaryRateLimit inspects a bounded prefix without removing it from the caller's response. A body that has not
+// arrived within bodyWait is cancelled, and only what did arrive is inspected.
+func (t *telemetryTransport) secondaryRateLimit(resp *http.Response, cancel context.CancelFunc) bool {
 	if resp.Body == nil {
 		return false
 	}
 	reader := bufio.NewReaderSize(resp.Body, 4096)
+	stalled := time.AfterFunc(t.bodyWait, cancel)
 	prefix, _ := reader.Peek(4096)
+	stalled.Stop()
 	resp.Body = struct {
 		io.Reader
 		io.Closer

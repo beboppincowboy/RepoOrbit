@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -196,5 +198,34 @@ func TestQuotaRatioIgnoresUnusableHeadersAndBoundsResource(t *testing.T) {
 	}
 	if len(got) != 2 || got["core"] != 0.01 || got["other"] != 0.1 {
 		t.Fatalf("ratios = %v", got)
+	}
+}
+
+func TestStalledForbiddenBodyDoesNotHoldTheResponse(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "secondary rate limit")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	reg := prometheus.NewRegistry()
+	transport := NewTelemetry(reg, nil).(*telemetryTransport)
+	transport.bodyWait = 50 * time.Millisecond
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	started := time.Now()
+	resp, err := client.Get(srv.URL + "/repos/a/b/issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if elapsed := time.Since(started); elapsed > 5*time.Second || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status %d after %v", resp.StatusCode, elapsed)
+	}
+	if n := testutil.CollectAndCount(reg, "repoorbit_github_rate_limited_total"); n != 1 {
+		t.Fatalf("the message that did arrive was not counted: %d series", n)
 	}
 }

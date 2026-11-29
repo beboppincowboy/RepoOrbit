@@ -128,3 +128,21 @@ func TestAccessObserverReceivesBoundedValues(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestRejectedRequestsKeepTheirRoute(t *testing.T) {
+	var got []string
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /api/repositories/owned", func(http.ResponseWriter, *http.Request) { t.Error("handler ran") })
+	api := http.NewServeMux()
+	api.Handle("/api/", CaptureRoute(inner)) // as repositories.Routes mounts it
+	reject := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	router := chi.NewRouter()
+	router.Use(AccessLog(func(_, route, status string, _ time.Duration) { got = append(got, route+" "+status) }))
+	router.Mount("/api", MatchRoute(api, reject))
+	for _, path := range []string{"/api/repositories/owned", "/api/private/42"} {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+	}
+	if strings.Join(got, ";") != "GET /api/repositories/owned 4xx;unmatched 4xx" {
+		t.Fatal(got)
+	}
+}

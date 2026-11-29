@@ -32,17 +32,42 @@ func DiscardRequestID(next http.Handler) http.Handler {
 	})
 }
 
+type capturedMux struct{ mux *http.ServeMux }
+
 // CaptureRoute records the innermost matched ServeMux pattern across request context copies.
-func CaptureRoute(mux *http.ServeMux) http.Handler {
+func CaptureRoute(mux *http.ServeMux) http.Handler { return capturedMux{mux} }
+
+func (c capturedMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() { // deferred so a panicking handler is still attributed
+		if h, ok := r.Context().Value(routeKey{}).(*routeHolder); ok && !h.captured {
+			h.pattern = r.Pattern
+			h.captured = true
+		}
+	}()
+	c.mux.ServeHTTP(w, r)
+}
+
+// MatchRoute records the pattern mux would match before next runs, so a request next rejects without reaching the
+// mux is still attributed to its route. CaptureRoute on the served mux overrides it.
+func MatchRoute(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() { // deferred so a panicking handler is still attributed
-			if h, ok := r.Context().Value(routeKey{}).(*routeHolder); ok && !h.captured {
-				h.pattern = r.Pattern
-				h.captured = true
-			}
-		}()
-		mux.ServeHTTP(w, r)
+		if h, ok := r.Context().Value(routeKey{}).(*routeHolder); ok {
+			h.pattern = matchedPattern(mux, r)
+		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+// matchedPattern looks up the innermost pattern without running any handler.
+func matchedPattern(mux *http.ServeMux, r *http.Request) string {
+	handler, pattern := mux.Handler(r)
+	switch inner := handler.(type) {
+	case *http.ServeMux:
+		return matchedPattern(inner, r)
+	case capturedMux:
+		return matchedPattern(inner.mux, r)
+	}
+	return pattern
 }
 
 // AccessLog observes only bounded method, route and status values; observe may be nil.
