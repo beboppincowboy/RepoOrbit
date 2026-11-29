@@ -95,7 +95,8 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	}, func(tx pgx.Tx, data any) error {
 		var storedPhase, storedCursor string
 		var storedGeneration int64
-		err := tx.QueryRow(ctx, `SELECT phase,cursor,generation FROM activity_resources WHERE repository_id=$1 AND resource=$2 FOR UPDATE`, repoID, resource).Scan(&storedPhase, &storedCursor, &storedGeneration)
+		var replayRequested bool
+		err := tx.QueryRow(ctx, `SELECT phase,cursor,generation,rescan_requested FROM activity_resources WHERE repository_id=$1 AND resource=$2 FOR UPDATE`, repoID, resource).Scan(&storedPhase, &storedCursor, &storedGeneration, &replayRequested)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRace
 		}
@@ -144,8 +145,11 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET previous_scan=current_scan,current_scan='{}',page=1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, next)
 			return err
 		}
-		if err := reconcileDeliveryStage(ctx, tx, repoID, stage, boundary); err != nil {
-			return err
+		// A webhook during this traversal makes absence provisional until the replay.
+		if !replayRequested {
+			if err := reconcileDeliveryStage(ctx, tx, repoID, stage, boundary); err != nil {
+				return err
+			}
 		}
 		if stage == "workflows" {
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET cursor='r:',page=1,previous_scan=NULL,current_scan='{}' WHERE repository_id=$1 AND resource=$2`, repoID, resource)

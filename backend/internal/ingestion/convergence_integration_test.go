@@ -13,6 +13,7 @@ import (
 
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp/fake"
+	"github.com/repoorbit/repoorbit/backend/internal/ingestion"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
@@ -157,6 +158,83 @@ func TestMultiPageBackfillSettlesAfterTwoScans(t *testing.T) {
 	for path, want := range map[string]int{"/issues": 4, "/pulls": 4, "/actions/workflows": 2, "/actions/runs": 4} {
 		if got := e.gh.Hits("/repos/alice/multi" + path); got != want {
 			t.Errorf("%s: got %d requests, want %d", path, got, want)
+		}
+	}
+}
+
+func TestDeliveryRescanDefersDestructiveReconciliation(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "replay", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	run := func() error { return e.deps.SyncActions(ctx, job, e.fence()) }
+	kept := githubapp.Workflow{ID: 1, Name: "kept", UpdatedAt: time.Now()}
+	removed := githubapp.Workflow{ID: 2, Name: "removed", UpdatedAt: time.Now()}
+	e.gh.SetWorkflows(id, kept, removed)
+	drain(t, run)
+	signalActivity(t, e, id, false)
+	e.gh.SetWorkflows(id)
+	secret := []byte("test-secret")
+	handler := ingestion.WebhookHandler(ingestion.WebhookDeps{Pool: e.pool, Secret: secret})
+	fence := txFence{pool: e.pool, before: func() {
+		e.gh.SetWorkflows(id, kept)
+		postDuringScan(t, handler, secret, "workflow_run", 1, fmt.Sprintf(`{"action":"completed","repository":{"id":%d}}`, id))
+	}}
+	if d, ok := e.deps.SyncActions(ctx, job, fence).(*jobs.Defer); !ok || d.Reason != "continue" {
+		t.Fatal("workflow stage did not advance")
+	}
+	count := func(want int) {
+		t.Helper()
+		var got int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM workflows WHERE repository_id=$1`, id).Scan(&got); err != nil || got != want {
+			t.Fatalf("stored workflows=%d, want %d: %v", got, want, err)
+		}
+	}
+	count(2)
+	drain(t, run)
+	count(1)
+	var name string
+	if err := e.pool.QueryRow(ctx, `SELECT name FROM workflows WHERE repository_id=$1`, id).Scan(&name); err != nil || name != "kept" {
+		t.Fatalf("remaining workflow=%q: %v", name, err)
+	}
+}
+
+func TestNextActivityPollRepairsWorkflowShiftDuringFirstBackfill(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "shifted-workflow", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	workflows := make([]githubapp.Workflow, 102)
+	now := time.Now()
+	for i := range workflows {
+		workflows[i] = githubapp.Workflow{ID: int64(i + 1), Name: "ci", UpdatedAt: now}
+	}
+	e.gh.SetWorkflows(id, workflows...)
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	run := func() error { return e.deps.SyncActions(ctx, job, e.fence()) }
+	if d, ok := run().(*jobs.Defer); !ok || d.Reason != "continue" {
+		t.Fatal("first workflow page did not advance")
+	}
+	// Removing the first workflow moves ID 101 onto the page already fetched.
+	e.gh.SetWorkflows(id, workflows[1:]...)
+	drain(t, run)
+	signalActivity(t, e, id, false)
+	drain(t, run)
+	var ids []int64
+	if err := e.pool.QueryRow(ctx, `SELECT array_agg(source_id ORDER BY source_id) FROM workflows WHERE repository_id=$1`, id).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != len(workflows)-1 {
+		t.Fatalf("repaired listing has %d workflows, want %d", len(ids), len(workflows)-1)
+	}
+	for i, id := range ids {
+		if id != workflows[i+1].ID {
+			t.Fatalf("repaired listing at %d has workflow %d, want %d", i, id, workflows[i+1].ID)
 		}
 	}
 }
