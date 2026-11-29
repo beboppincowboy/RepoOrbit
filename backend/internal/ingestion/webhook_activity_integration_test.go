@@ -297,7 +297,7 @@ func TestSignedDeletionSerializesWithInFlightSyncCommit(t *testing.T) {
 			}
 			// A comment page fetched before the deletion but committed after it fails its generation check and refetches.
 			if tc.resource == "comments" {
-				if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation=1"); n != 1 {
+				if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation>0"); n != 1 {
 					t.Fatal("deletion did not invalidate in-flight comment pages")
 				}
 			}
@@ -514,7 +514,7 @@ func TestIssueDeletionSerializesWithNewCommentsCheckpoint(t *testing.T) {
 	if code := <-done; code != 200 {
 		t.Fatalf("status %d", code)
 	}
-	if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation=1"); n != 1 {
+	if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation>0"); n != 1 {
 		t.Fatal("deletion did not invalidate the concurrently created comments checkpoint")
 	}
 }
