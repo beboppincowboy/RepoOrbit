@@ -16,11 +16,15 @@ export function Banner({ overview, display, sync }: { overview: RepositoryOvervi
     <span className="mt-[3px]">{icons.info}</span><span>{text}</span>
   </div>;
   const streams = streamNames.map(([label, get]) => [label, get(a)] as const).filter((s): s is readonly [string, ActivityResourceStatus] => !!s[1]);
-  const uncovered = metricsOf(overview).filter(c => !c.covered);
+  const metrics = metricsOf(overview);
+  const uncovered = metrics.filter(c => !c.covered);
   if (display === "rate-limited") {
-    const last = streams.map(([, s]) => s.lastSuccessAt).filter((t): t is string => !!t).sort().at(-1);
-    const retry = streams.filter(([, s]) => s.failureCode === "rate_limited").map(([, s]) => s.nextAttemptAt).filter((t): t is string => !!t).sort()[0];
-    return note(`Rate limited. Showing the last good data from ${last ? ago(last) : "an earlier sync"}${retry ? `; next retry ${clock.format(new Date(retry))}` : ""}.`);
+    const all = [...streams.map(([, s]) => s), a.reviews, a.comments].filter(s => !!s);
+    const last = all.map(s => s.lastSuccessAt).filter((t): t is string => !!t).sort().at(-1);
+    const retry = all.filter(s => s.failureCode === "rate_limited").map(s => s.nextAttemptAt).filter((t): t is string => !!t).sort()[0] ?? sync.retryAt;
+    // A stream can cover figures while review or comment imports are unfinished, so check both before denying saved data.
+    const saved = last ? `Showing the last good data from ${ago(last)}` : uncovered.length < metrics.length ? "Showing the last good data from an earlier sync" : "No import has finished yet";
+    return note(`Rate limited. ${saved}${retry ? `; next retry ${clock.format(new Date(retry))}` : ""}.`);
   }
   if (display === "syncing") {
     const running = streams.filter(([, s]) => s.jobState === "running").map(([label]) => label);
@@ -37,8 +41,10 @@ export function Banner({ overview, display, sync }: { overview: RepositoryOvervi
       ? `Sync needs attention. ${failures.map(([label, code]) => `${label} (${code?.replace(/_/g, " ")})`).join(", ")}.`
       : "GitHub access could not be verified for sync.");
   }
-  if (display === "awaiting" || display === "not-synchronized" || (uncovered.length && uncovered.every(c => c.reason === "not_synchronized"))) {
-    return note("First sync has not started. Figures show — until data exists.", false);
+  if (display === "not-synchronized") return note("This repository is not selected for sync. Figures show — until data exists.", false);
+  if (uncovered.length === metrics.length && uncovered.every(c => c.reason === "not_synchronized")) {
+    // Streams exist once an import is scheduled; none of them has covered a figure yet.
+    return note(`${streams.length ? "First import is in progress" : "First sync has not started"}. Figures show — until ${streams.length ? "it finishes" : "data exists"}.`, false);
   }
   const showHistoryGap = display !== "synced" && (a.issueEvents?.historicalGap || uncovered.some(c => c.reason === "historical_gap"));
   if (uncovered.some(c => c.reason !== "historical_gap") || showHistoryGap) {
