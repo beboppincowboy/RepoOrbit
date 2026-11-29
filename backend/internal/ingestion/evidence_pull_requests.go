@@ -3,9 +3,12 @@ package ingestion
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
@@ -65,23 +68,20 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		items, next, err := fetcher.FetchPullRequestsCursor(ctx, token, repo.FullName, cursor)
 		return pullRequestPage{items: items, next: next}, err
 	}, func(tx pgx.Tx, data any) error {
-		var storedPhase, storedCursor string
-		var storedGeneration int64
-		var firstPass bool
-		err := tx.QueryRow(ctx, `SELECT phase,cursor,generation,previous_scan IS NULL FROM activity_resources WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE`, repoID).Scan(&storedPhase, &storedCursor, &storedGeneration, &firstPass)
+		checkpoint, err := db.New(tx).LockPullRequestScan(ctx, repoID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRace
 		}
 		if err != nil {
 			return err
 		}
-		if phase != storedPhase || cursor != storedCursor || generation != storedGeneration {
+		if phase != checkpoint.Phase || cursor != checkpoint.Cursor || generation != checkpoint.Generation {
 			return errRace
 		}
 		page := data.(pullRequestPage)
 		if page.disabled {
 			skipped = true
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, CodePullRequestsDisabled)
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, CodePullRequestsDisabled)
 			return err
 		}
 		ids := make([]int64, 0, len(page.items))
@@ -101,7 +101,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			if err != nil {
 				return err
 			}
-			if err = registerReviewChild(ctx, tx, repoID, p.ID, p.Number, p.UpdatedAt, firstPass, started); err != nil {
+			if err = registerReviewChild(ctx, tx, repoID, p.ID, p.Number, p.UpdatedAt, !slices.Contains(checkpoint.PreviousScan, p.ID), started); err != nil {
 				return err
 			}
 		}
@@ -113,11 +113,11 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, page.next)
 			return err
 		}
-		if phase == "backfill" {
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL WHERE repository_id=$1 AND resource='pull_requests'`, repoID)
+		if phase == "backfill" && cursor != "" {
+			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "pull_requests"})
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN previous_scan=current_scan THEN 'current' ELSE 'catchup' END,watermark=CASE WHEN previous_scan=current_scan THEN scan_started_at ELSE watermark END,last_success_at=CASE WHEN previous_scan=current_scan THEN $2 ELSE last_success_at END,previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor='' WHERE repository_id=$1 AND resource='pull_requests'`, repoID, d.Clock.Now())
+		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "pull_requests", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
 		return err
 	})
 	if err != nil || skipped {

@@ -15,19 +15,20 @@ type AccessFence struct {
 }
 
 type ActivityChild struct {
-	RepositoryID  int64
-	Resource      string
-	ParentID      int64
-	ParentNumber  int64
-	Cursor        string
-	Generation    int64
-	Complete      bool
-	ScanStartedAt pgtype.Timestamptz
-	Watermark     pgtype.Timestamptz
-	PreviousScan  []int64
-	CurrentScan   []int64
-	LastSuccessAt pgtype.Timestamptz
-	LastErrorCode pgtype.Text
+	RepositoryID    int64
+	Resource        string
+	ParentID        int64
+	ParentNumber    int64
+	Cursor          string
+	Generation      int64
+	Complete        bool
+	ScanStartedAt   pgtype.Timestamptz
+	Watermark       pgtype.Timestamptz
+	PreviousScan    []int64
+	CurrentScan     []int64
+	LastSuccessAt   pgtype.Timestamptz
+	LastErrorCode   pgtype.Text
+	RescanRequested bool
 }
 
 type ActivityCleanup struct {
@@ -130,19 +131,20 @@ type ActivityRelease struct {
 }
 
 type ActivityResource struct {
-	RepositoryID  int64
-	Resource      string
-	Boundary      pgtype.Timestamptz
-	Phase         string
-	Page          int32
-	Cursor        string
-	Generation    int64
-	Watermark     pgtype.Timestamptz
-	ScanStartedAt pgtype.Timestamptz
-	PreviousScan  []int64
-	CurrentScan   []int64
-	LastSuccessAt pgtype.Timestamptz
-	LastErrorCode pgtype.Text
+	RepositoryID    int64
+	Resource        string
+	Boundary        pgtype.Timestamptz
+	Phase           string
+	Page            int32
+	Cursor          string
+	Generation      int64
+	Watermark       pgtype.Timestamptz
+	ScanStartedAt   pgtype.Timestamptz
+	PreviousScan    []int64
+	CurrentScan     []int64
+	LastSuccessAt   pgtype.Timestamptz
+	LastErrorCode   pgtype.Text
+	RescanRequested bool
 }
 
 type ActivityReview struct {

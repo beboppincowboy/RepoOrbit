@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
@@ -27,6 +28,7 @@ type deliveryPage struct {
 	statuses         map[int64][]githubapp.DeploymentStatus
 	next             string
 	permissionDenied bool
+	jobsPaginated    bool
 }
 
 func (d *Deps) SyncActions(ctx context.Context, job jobs.Job, fence jobs.ClaimFence) error {
@@ -93,7 +95,8 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	}, func(tx pgx.Tx, data any) error {
 		var storedPhase, storedCursor string
 		var storedGeneration int64
-		err := tx.QueryRow(ctx, `SELECT phase,cursor,generation FROM activity_resources WHERE repository_id=$1 AND resource=$2 FOR UPDATE`, repoID, resource).Scan(&storedPhase, &storedCursor, &storedGeneration)
+		var replayRequested bool
+		err := tx.QueryRow(ctx, `SELECT phase,cursor,generation,rescan_requested FROM activity_resources WHERE repository_id=$1 AND resource=$2 FOR UPDATE`, repoID, resource).Scan(&storedPhase, &storedCursor, &storedGeneration, &replayRequested)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRace
 		}
@@ -107,7 +110,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		committed = true
 		if p.permissionDenied {
 			denied = true
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
 			return err
 		}
 		ids, err := commitDeliveryStage(ctx, tx, repoID, stage, boundary, p)
@@ -130,8 +133,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, next)
 			return err
 		}
-		var stable bool
-		err = tx.QueryRow(ctx, `SELECT ($3::boolean OR previous_scan=current_scan) IS TRUE FROM activity_resources WHERE repository_id=$1 AND resource=$2`, repoID, resource, stage != "runs" && cursor == "").Scan(&stable)
+		stable, err := db.New(tx).IsDeliveryScanStable(ctx, db.IsDeliveryScanStableParams{Workflows: stage == "workflows", RepositoryID: repoID, Resource: resource, SinglePage: (stage != "runs" && cursor == "") || (stage == "runs" && query == "" && !p.jobsPaginated)})
 		if err != nil {
 			return err
 		}
@@ -143,18 +145,17 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET previous_scan=current_scan,current_scan='{}',page=1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, next)
 			return err
 		}
-		if err := reconcileDeliveryStage(ctx, tx, repoID, stage, boundary); err != nil {
-			return err
+		// A webhook during this traversal makes absence provisional until the replay.
+		if !replayRequested {
+			if err := reconcileDeliveryStage(ctx, tx, repoID, stage, boundary); err != nil {
+				return err
+			}
 		}
 		if stage == "workflows" {
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET cursor='r:',page=1,previous_scan=NULL,current_scan='{}' WHERE repository_id=$1 AND resource=$2`, repoID, resource)
 			return err
 		}
-		if phase == "backfill" {
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='catchup',cursor='',page=1,previous_scan=NULL,current_scan='{}' WHERE repository_id=$1 AND resource=$2`, repoID, resource)
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
+		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,rescan_requested=false,watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
 		return err
 	})
 	if err != nil || !committed || denied {
@@ -179,7 +180,7 @@ func fetchDeliveryPage(ctx context.Context, fetcher deliveryFetcher, token, full
 		if n := len(p.runs); n > 0 && p.runs[n-1].CreatedAt.Before(boundary) {
 			p.next = ""
 		}
-		p.jobs, err = fetchWorkflowJobsForRuns(ctx, fetcher, token, fullName, p.runs, boundary)
+		p.jobs, p.jobsPaginated, err = fetchWorkflowJobsForRuns(ctx, fetcher, token, fullName, p.runs, boundary)
 		return p, err
 	default:
 		p.deployments, p.next, err = fetcher.FetchDeployments(ctx, token, fullName, query)
@@ -194,7 +195,8 @@ func fetchDeliveryPage(ctx context.Context, fetcher deliveryFetcher, token, full
 	}
 }
 
-func fetchWorkflowJobsForRuns(ctx context.Context, fetcher deliveryFetcher, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, error) {
+func fetchWorkflowJobsForRuns(ctx context.Context, fetcher deliveryFetcher, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, bool, error) {
+	paginated := false
 	jobsByRun := make(map[int64][]githubapp.WorkflowJob)
 	for _, run := range runs {
 		if run.CreatedAt.Before(boundary) {
@@ -205,20 +207,21 @@ func fetchWorkflowJobsForRuns(ctx context.Context, fetcher deliveryFetcher, toke
 		for {
 			items, next, err := fetcher.FetchWorkflowJobs(ctx, token, fullName, run.ID, jobCursor)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			jobsByRun[run.ID] = append(jobsByRun[run.ID], items...)
 			if next == "" {
 				break
 			}
+			paginated = true
 			if seen[next] {
-				return nil, errors.New("cyclic job pagination")
+				return nil, false, errors.New("cyclic job pagination")
 			}
 			seen[next] = true
 			jobCursor = next
 		}
 	}
-	return jobsByRun, nil
+	return jobsByRun, paginated, nil
 }
 
 func fetchDeploymentStatusesForPage(ctx context.Context, fetcher deliveryFetcher, token, fullName string, deployments []githubapp.Deployment, boundary time.Time) (map[int64][]githubapp.DeploymentStatus, error) {

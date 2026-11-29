@@ -72,7 +72,7 @@ func main() {
 		(&ingestion.Deps{Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey)}).Register(worker)
 		ingestion.StartScheduler(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
 		// Selections made before durable scheduling existed get work too; the queue coalesces repeats.
-		if n, err := ingestion.ReconcileSelections(ctx, pool); err != nil {
+		if n, err := ingestion.ReconcileSelections(ctx, pool, clock.Now()); err != nil {
 			slog.Error("startup reconcile failed", "error_class", platform.ErrorClass(err))
 		} else {
 			slog.Info("startup reconcile scheduled repositories", "count", n)

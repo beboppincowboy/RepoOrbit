@@ -52,8 +52,11 @@ func TestActivityEventsSignalCaughtUpStreamsOnce(t *testing.T) {
 		}
 	}
 	var reopened int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_resources WHERE phase='catchup' AND generation=1`).Scan(&reopened); err != nil || reopened != 7 {
-		t.Fatalf("reopened %d (%v), want 7 streams once", reopened, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_resources WHERE phase='catchup' AND generation=1 AND resource='comments'`).Scan(&reopened); err != nil || reopened != 1 {
+		t.Fatalf("reopened %d (%v), want comments once", reopened, err)
+	}
+	if n := count(t, pool, "activity_resources WHERE phase='current' AND generation=0"); n != 6 {
+		t.Fatalf("unrelated streams = %d, want 6", n)
 	}
 	if n := count(t, pool, "jobs WHERE kind='repo_metadata_refresh'"); n != 0 {
 		t.Fatalf("%d metadata refreshes for an activity-only event", n)
@@ -65,8 +68,8 @@ func TestActivityEventsSignalCaughtUpStreamsOnce(t *testing.T) {
 	if w := post(h, testSecret, "issue_comment", "d-1", body, ""); w.Code != 200 {
 		t.Fatalf("status %d", w.Code)
 	}
-	if n := count(t, pool, "activity_resources WHERE phase='current' AND generation=1"); n != 7 {
-		t.Fatalf("repeated delivery reopened streams (%d still current, want 7)", n)
+	if n := count(t, pool, "activity_resources WHERE phase='current' AND generation=1"); n != 1 {
+		t.Fatalf("repeated delivery reopened streams (%d still current, want 1)", n)
 	}
 	if w := post(h, testSecret, "release", "d-2", `{"action":"published","repository":{"id":99},"release":{"id":1}}`, ""); w.Code != 200 {
 		t.Fatalf("status %d", w.Code)
@@ -294,7 +297,7 @@ func TestSignedDeletionSerializesWithInFlightSyncCommit(t *testing.T) {
 			}
 			// A comment page fetched before the deletion but committed after it fails its generation check and refetches.
 			if tc.resource == "comments" {
-				if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation=1"); n != 1 {
+				if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation>0"); n != 1 {
 					t.Fatal("deletion did not invalidate in-flight comment pages")
 				}
 			}
@@ -338,5 +341,313 @@ func TestSignedDeletionSerializesWithInFlightConfirmedProjection(t *testing.T) {
 	}
 	if n := count(t, pool, "activity_issues"); n != 0 {
 		t.Fatalf("%d issues stored next to the tombstone", n)
+	}
+}
+
+func TestWebhookRoutesOnlyAffectedStreams(t *testing.T) {
+	_, pool := testutil.Database(t)
+	ctx := context.Background()
+	selectedRepo(t, pool, 42)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = RequestActivity(ctx, tx, 42, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret})
+	for _, tc := range []struct{ event, action, expected string }{
+		{"release", "published", "releases"}, {"issue_comment", "edited", "comments"},
+		{"issues", "opened", "issue_events,issues"}, {"pull_request", "opened", "pull_requests"},
+		{"workflow_run", "completed", "actions"}, {"workflow_job", "completed", "actions"},
+		{"deployment_status", "created", "deployments"}, {"repository", "edited", ""},
+		{"repository", "renamed", ""}, {"pull_request_review_comment", "created", ""},
+	} {
+		t.Run(tc.event+"_"+tc.action, func(t *testing.T) {
+			if _, err := pool.Exec(ctx, `UPDATE activity_resources SET phase='current', generation=0`); err != nil {
+				t.Fatal(err)
+			}
+			payload := fmt.Sprintf(`{"action":%q,"repository":{"id":42}}`, tc.action)
+			if w := post(h, testSecret, tc.event, tc.event+tc.action, payload, ""); w.Code != 200 {
+				t.Fatalf("status %d", w.Code)
+			}
+			var got string
+			if err := pool.QueryRow(ctx, `SELECT COALESCE(string_agg(resource, ',' ORDER BY resource), '') FROM activity_resources WHERE phase='catchup' AND generation=1`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.expected {
+				t.Fatalf("reopened %q, want %q", got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestReviewWebhookReopensTrackedChildOrPullRequests(t *testing.T) {
+	_, pool := testutil.Database(t)
+	ctx := context.Background()
+	selectedRepo(t, pool, 42)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = RequestActivity(ctx, tx, 42, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE activity_resources SET phase='current'; INSERT INTO activity_children(repository_id,resource,parent_id,parent_number,complete) VALUES(42,'reviews',101,3,true)`); err != nil {
+		t.Fatal(err)
+	}
+	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret})
+	if w := post(h, testSecret, "pull_request_review", "tracked", `{"action":"submitted","repository":{"id":42},"pull_request":{"id":101}}`, ""); w.Code != 200 {
+		t.Fatalf("tracked status %d", w.Code)
+	}
+	if n := count(t, pool, "activity_children WHERE parent_id=101 AND NOT complete AND generation=1"); n != 1 {
+		t.Fatal("tracked review child not reopened")
+	}
+	if n := count(t, pool, "jobs WHERE kind='activity_reviews' AND key='repo:42:parent:101'"); n != 1 {
+		t.Fatal("review job not scheduled")
+	}
+	if n := count(t, pool, "activity_resources WHERE phase='catchup'"); n != 0 {
+		t.Fatalf("tracked review reopened %d parent streams", n)
+	}
+	if w := post(h, testSecret, "pull_request_review", "unknown", `{"action":"submitted","repository":{"id":42},"pull_request":{"id":102}}`, ""); w.Code != 200 {
+		t.Fatalf("unknown status %d", w.Code)
+	}
+	if n := count(t, pool, "activity_resources WHERE resource='pull_requests' AND phase='catchup'"); n != 1 {
+		t.Fatal("untracked review did not reopen pull requests")
+	}
+	if n := count(t, pool, "activity_resources WHERE resource<>'pull_requests' AND phase='catchup'"); n != 0 {
+		t.Fatalf("unknown review reopened %d unrelated streams", n)
+	}
+}
+
+func TestConcurrentIssueDeletionAndFullActivitySignal(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%v", existing), func(t *testing.T) {
+			_, pool := testutil.Database(t)
+			selectedRepo(t, pool, 42)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if existing {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = RequestActivity(ctx, tx, 42, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if err = tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret})
+			for i := 0; i < 5; i++ {
+				start := make(chan struct{})
+				done := make(chan error, 2)
+				go func() {
+					<-start
+					tx, err := pool.Begin(ctx)
+					if err != nil {
+						done <- err
+						return
+					}
+					defer tx.Rollback(ctx)
+					_, err = SignalActivity(ctx, tx, 42, time.Now())
+					if err == nil {
+						err = tx.Commit(ctx)
+					}
+					done <- err
+				}()
+				go func(i int) {
+					<-start
+					w := post(h, testSecret, "issues", fmt.Sprintf("delete-%d", i), `{"action":"deleted","repository":{"id":42},"issue":{"id":5,"number":3}}`, "")
+					if w.Code != 200 {
+						done <- fmt.Errorf("webhook status %d", w.Code)
+						return
+					}
+					done <- nil
+				}(i)
+				close(start)
+				for j := 0; j < 2; j++ {
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestIssueDeletionSerializesWithNewCommentsCheckpoint(t *testing.T) {
+	_, pool := testutil.Database(t)
+	ctx := context.Background()
+	selectedRepo(t, pool, 42)
+	creator, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer creator.Rollback(ctx)
+	if _, err = creator.Exec(ctx, `INSERT INTO activity_resources(repository_id,resource,boundary) VALUES(42,'comments',now())`); err != nil {
+		t.Fatal(err)
+	}
+	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret})
+	done := make(chan int, 1)
+	go func() {
+		done <- post(h, testSecret, "issues", "new-comments", `{"action":"deleted","repository":{"id":42},"issue":{"id":5,"number":3}}`, "").Code
+	}()
+	if !waitForLockWait(t, pool, 3*time.Second) {
+		t.Error("deletion did not wait for the new comments checkpoint")
+	}
+	if err = creator.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if n := count(t, pool, "activity_resources WHERE repository_id=42 AND resource='comments' AND generation>0"); n != 1 {
+		t.Fatal("deletion did not invalidate the concurrently created comments checkpoint")
+	}
+}
+
+func TestDeletionBeforeSelectionDoesNotSetBackfillBoundary(t *testing.T) {
+	for _, tc := range []struct{ event, payload, stream string }{
+		{"issues", `{"action":"deleted","repository":{"id":42},"issue":{"id":5,"number":3}}`, "issues"},
+		{"issue_comment", `{"action":"deleted","repository":{"id":42},"comment":{"id":6}}`, "comments"},
+		{"release", `{"action":"deleted","repository":{"id":42},"release":{"id":7}}`, "releases"},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			_, pool := testutil.Database(t)
+			ctx := context.Background()
+			selectedRepo(t, pool, 42)
+			if _, err := pool.Exec(ctx, `UPDATE selections SET deselected_at=now() WHERE repository_id=42`); err != nil {
+				t.Fatal(err)
+			}
+			deletionAt := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+			h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret, Clock: &fakeClock{now: deletionAt}})
+			if w := post(h, testSecret, tc.event, "pre-selection", tc.payload, ""); w.Code != 200 {
+				t.Fatalf("status %d", w.Code)
+			}
+			if n := count(t, pool, "activity_tombstones WHERE repository_id=42"); n != 1 {
+				t.Fatalf("tombstones=%d", n)
+			}
+			if n := count(t, pool, "jobs WHERE key='repo:42'"); n != 0 {
+				t.Fatalf("jobs=%d for unselected repository", n)
+			}
+			if _, err := pool.Exec(ctx, `UPDATE selections SET deselected_at=NULL WHERE repository_id=42`); err != nil {
+				t.Fatal(err)
+			}
+			selectedAt := deletionAt.Add(180 * 24 * time.Hour)
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = RequestActivity(ctx, tx, 42, selectedAt); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var boundary time.Time
+			if err := pool.QueryRow(ctx, `SELECT boundary FROM activity_resources WHERE repository_id=42 AND resource=$1`, tc.stream).Scan(&boundary); err != nil {
+				t.Fatal(err)
+			}
+			if want := selectedAt.Add(-90 * 24 * time.Hour); !boundary.Equal(want) {
+				t.Fatalf("boundary=%s, want selection boundary %s", boundary, want)
+			}
+		})
+	}
+}
+
+func TestDeselectedDeletionPreservesExistingBackfillBoundary(t *testing.T) {
+	_, pool := testutil.Database(t)
+	ctx := context.Background()
+	selectedRepo(t, pool, 42)
+	selectedAt := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = RequestActivity(ctx, tx, 42, selectedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM jobs; UPDATE selections SET deselected_at=now() WHERE repository_id=42`); err != nil {
+		t.Fatal(err)
+	}
+	h := WebhookHandler(WebhookDeps{Pool: pool, Secret: testSecret, Clock: &fakeClock{now: selectedAt.Add(180 * 24 * time.Hour)}})
+	if w := post(h, testSecret, "issues", "previously-selected", `{"action":"deleted","repository":{"id":42},"issue":{"id":5,"number":3}}`, ""); w.Code != 200 {
+		t.Fatalf("status %d", w.Code)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_resources WHERE repository_id=42 AND boundary=$1`, selectedAt.Add(-90*24*time.Hour)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 7 {
+		t.Fatalf("resources preserving original boundary=%d, want 7", n)
+	}
+}
+
+func TestSelectionWaitsForDeletedTemporaryCheckpoints(t *testing.T) {
+	_, pool := testutil.Database(t)
+	ctx := context.Background()
+	selectedRepo(t, pool, 42)
+	if _, err := pool.Exec(ctx, `UPDATE selections SET deselected_at=now() WHERE repository_id=42`); err != nil {
+		t.Fatal(err)
+	}
+	deletionAt := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	deletion, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deletion.Rollback(ctx)
+	var payload webhookPayload
+	payload.Issue.ID, payload.Issue.Number = 5, 3
+	if err := applyDeletion(ctx, deletion, 42, "issues", "deleted", payload, deletionAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE selections SET deselected_at=NULL WHERE repository_id=42`); err != nil {
+		t.Fatal(err)
+	}
+	selectedAt := deletionAt.Add(180 * 24 * time.Hour)
+	done := make(chan error, 1)
+	go func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer tx.Rollback(ctx)
+		if err = RequestActivity(ctx, tx, 42, selectedAt); err == nil {
+			err = tx.Commit(ctx)
+		}
+		done <- err
+	}()
+	if !waitForLockWait(t, pool, 3*time.Second) {
+		t.Error("selection did not wait for the deletion transaction")
+	}
+	if err := deletion.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var countAtBoundary int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_resources WHERE repository_id=42 AND boundary=$1`, selectedAt.Add(-90*24*time.Hour)).Scan(&countAtBoundary); err != nil {
+		t.Fatal(err)
+	}
+	if countAtBoundary != 7 {
+		t.Fatalf("resources with selection boundary=%d, want 7", countAtBoundary)
 	}
 }

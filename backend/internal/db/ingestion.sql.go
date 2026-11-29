@@ -11,6 +11,81 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const beginActivityConfirmation = `-- name: BeginActivityConfirmation :exec
+UPDATE activity_resources SET phase='catchup',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}'
+WHERE repository_id=$1 AND resource=$2
+`
+
+type BeginActivityConfirmationParams struct {
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) BeginActivityConfirmation(ctx context.Context, arg BeginActivityConfirmationParams) error {
+	_, err := q.db.Exec(ctx, beginActivityConfirmation, arg.RepositoryID, arg.Resource)
+	return err
+}
+
+const deleteTemporaryActivityResources = `-- name: DeleteTemporaryActivityResources :exec
+DELETE FROM activity_resources WHERE repository_id=$1 AND resource=ANY($2::text[])
+`
+
+type DeleteTemporaryActivityResourcesParams struct {
+	RepositoryID int64
+	Resources    []string
+}
+
+func (q *Queries) DeleteTemporaryActivityResources(ctx context.Context, arg DeleteTemporaryActivityResourcesParams) error {
+	_, err := q.db.Exec(ctx, deleteTemporaryActivityResources, arg.RepositoryID, arg.Resources)
+	return err
+}
+
+const ensureActivityResource = `-- name: EnsureActivityResource :execrows
+INSERT INTO activity_resources (repository_id, resource, boundary)
+VALUES ($1, $2, COALESCE((SELECT boundary FROM activity_resources WHERE repository_id=$1 AND resource='issues'), $3::timestamptz))
+ON CONFLICT DO NOTHING
+`
+
+type EnsureActivityResourceParams struct {
+	RepositoryID int64
+	Resource     string
+	Boundary     pgtype.Timestamptz
+}
+
+func (q *Queries) EnsureActivityResource(ctx context.Context, arg EnsureActivityResourceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, ensureActivityResource, arg.RepositoryID, arg.Resource, arg.Boundary)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const finishActivityScan = `-- name: FinishActivityScan :exec
+UPDATE activity_resources SET
+ phase=CASE WHEN NOT rescan_requested AND ($1::boolean OR previous_scan=current_scan) THEN 'current' ELSE 'catchup' END,
+ watermark=CASE WHEN $1::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
+ last_success_at=CASE WHEN $1::boolean OR previous_scan=current_scan THEN $2::timestamptz ELSE last_success_at END,
+ rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
+WHERE repository_id=$3 AND resource=$4
+`
+
+type FinishActivityScanParams struct {
+	SinglePage   bool
+	FinishedAt   pgtype.Timestamptz
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) FinishActivityScan(ctx context.Context, arg FinishActivityScanParams) error {
+	_, err := q.db.Exec(ctx, finishActivityScan,
+		arg.SinglePage,
+		arg.FinishedAt,
+		arg.RepositoryID,
+		arg.Resource,
+	)
+	return err
+}
+
 const getCredentialThrottle = `-- name: GetCredentialThrottle :one
 SELECT retry_after FROM credential_throttle WHERE user_id = $1
 `
@@ -52,6 +127,49 @@ func (q *Queries) HasEligibleSelection(ctx context.Context, repositoryID int64) 
 	return exists, err
 }
 
+const hasReviewChild = `-- name: HasReviewChild :one
+SELECT EXISTS(SELECT 1 FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2)
+`
+
+type HasReviewChildParams struct {
+	RepositoryID int64
+	ParentID     int64
+}
+
+func (q *Queries) HasReviewChild(ctx context.Context, arg HasReviewChildParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasReviewChild, arg.RepositoryID, arg.ParentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const isDeliveryScanStable = `-- name: IsDeliveryScanStable :one
+SELECT COALESCE($1::boolean OR previous_scan=current_scan
+ OR ($2::boolean AND NOT EXISTS (
+   SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
+ )), false)::boolean AS stable FROM activity_resources
+WHERE activity_resources.repository_id=$3 AND resource=$4
+`
+
+type IsDeliveryScanStableParams struct {
+	SinglePage   bool
+	Workflows    bool
+	RepositoryID int64
+	Resource     string
+}
+
+func (q *Queries) IsDeliveryScanStable(ctx context.Context, arg IsDeliveryScanStableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isDeliveryScanStable,
+		arg.SinglePage,
+		arg.Workflows,
+		arg.RepositoryID,
+		arg.Resource,
+	)
+	var stable bool
+	err := row.Scan(&stable)
+	return stable, err
+}
+
 const listEligibleSelectors = `-- name: ListEligibleSelectors :many
 SELECT s.user_id FROM selections s JOIN repositories r ON r.id = s.repository_id
 WHERE s.repository_id = $1 AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo)
@@ -78,6 +196,37 @@ func (q *Queries) ListEligibleSelectors(ctx context.Context, repositoryID int64)
 	return items, nil
 }
 
+const lockActivityResources = `-- name: LockActivityResources :many
+SELECT resource FROM activity_resources
+WHERE repository_id = $1 AND resource = ANY($2::text[])
+ORDER BY resource FOR UPDATE
+`
+
+type LockActivityResourcesParams struct {
+	RepositoryID int64
+	Resources    []string
+}
+
+func (q *Queries) LockActivityResources(ctx context.Context, arg LockActivityResourcesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockActivityResources, arg.RepositoryID, arg.Resources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var resource string
+		if err := rows.Scan(&resource); err != nil {
+			return nil, err
+		}
+		items = append(items, resource)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockEligibleSelection = `-- name: LockEligibleSelection :one
 SELECT s.user_id FROM selections s JOIN repositories r ON r.id = s.repository_id
 WHERE s.repository_id = $1 AND s.user_id = $2 AND is_eligible_selection(s.deselected_at, s.follow_suspended_at, r.is_demo)
@@ -97,6 +246,30 @@ func (q *Queries) LockEligibleSelection(ctx context.Context, arg LockEligibleSel
 	var user_id int64
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const lockPullRequestScan = `-- name: LockPullRequestScan :one
+SELECT phase,cursor,generation,previous_scan FROM activity_resources
+WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE
+`
+
+type LockPullRequestScanRow struct {
+	Phase        string
+	Cursor       string
+	Generation   int64
+	PreviousScan []int64
+}
+
+func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (LockPullRequestScanRow, error) {
+	row := q.db.QueryRow(ctx, lockPullRequestScan, repositoryID)
+	var i LockPullRequestScanRow
+	err := row.Scan(
+		&i.Phase,
+		&i.Cursor,
+		&i.Generation,
+		&i.PreviousScan,
+	)
+	return i, err
 }
 
 const markRepositoryPrivate = `-- name: MarkRepositoryPrivate :exec
@@ -136,6 +309,123 @@ type RecordSyncSuccessParams struct {
 func (q *Queries) RecordSyncSuccess(ctx context.Context, arg RecordSyncSuccessParams) error {
 	_, err := q.db.Exec(ctx, recordSyncSuccess, arg.RepositoryID, arg.LastSuccessAt)
 	return err
+}
+
+const registerReviewChild = `-- name: RegisterReviewChild :exec
+INSERT INTO activity_children(repository_id,resource,parent_id,parent_number) VALUES($1,'reviews',$2,$3)
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
+ parent_number=EXCLUDED.parent_number,
+ cursor=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '' ELSE activity_children.cursor END,
+ rescan_requested=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN false ELSE true END,
+ generation=activity_children.generation+CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN 1 ELSE 0 END,
+ scan_started_at=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.scan_started_at END,
+ previous_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN NULL ELSE activity_children.previous_scan END,
+ current_scan=CASE WHEN activity_children.complete OR activity_children.parent_number <> EXCLUDED.parent_number THEN '{}' ELSE activity_children.current_scan END,
+ complete=false
+WHERE ($4::boolean AND COALESCE(CASE WHEN activity_children.complete THEN activity_children.watermark ELSE activity_children.scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST($5::timestamptz, $6::timestamptz)) OR activity_children.parent_number <> EXCLUDED.parent_number
+`
+
+type RegisterReviewChildParams struct {
+	RepositoryID     int64
+	ParentID         int64
+	ParentNumber     int64
+	RefreshCompleted bool
+	UpdatedAt        pgtype.Timestamptz
+	RescanBefore     pgtype.Timestamptz
+}
+
+func (q *Queries) RegisterReviewChild(ctx context.Context, arg RegisterReviewChildParams) error {
+	_, err := q.db.Exec(ctx, registerReviewChild,
+		arg.RepositoryID,
+		arg.ParentID,
+		arg.ParentNumber,
+		arg.RefreshCompleted,
+		arg.UpdatedAt,
+		arg.RescanBefore,
+	)
+	return err
+}
+
+const reopenActivityResource = `-- name: ReopenActivityResource :exec
+UPDATE activity_resources SET
+ phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,
+ previous_scan=CASE WHEN phase='current' THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN phase='current' THEN 1 ELSE 0 END,
+ rescan_requested=(phase <> 'current')
+WHERE repository_id=$1 AND resource=$2 AND (phase='current' OR $3::boolean)
+AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=$4 AND kind=$5 AND state='dead')
+`
+
+type ReopenActivityResourceParams struct {
+	RepositoryID int64
+	Resource     string
+	SignalActive bool
+	JobKey       string
+	JobKind      string
+}
+
+func (q *Queries) ReopenActivityResource(ctx context.Context, arg ReopenActivityResourceParams) error {
+	_, err := q.db.Exec(ctx, reopenActivityResource,
+		arg.RepositoryID,
+		arg.Resource,
+		arg.SignalActive,
+		arg.JobKey,
+		arg.JobKind,
+	)
+	return err
+}
+
+const reopenReviewChild = `-- name: ReopenReviewChild :execrows
+UPDATE activity_children SET complete=false, rescan_requested=NOT complete,
+ previous_scan=CASE WHEN complete THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN complete THEN 1 ELSE 0 END
+WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2
+`
+
+type ReopenReviewChildParams struct {
+	RepositoryID int64
+	ParentID     int64
+}
+
+func (q *Queries) ReopenReviewChild(ctx context.Context, arg ReopenReviewChildParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenReviewChild, arg.RepositoryID, arg.ParentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reviewChildNeedsRegistration = `-- name: ReviewChildNeedsRegistration :one
+SELECT NOT EXISTS (
+ SELECT 1 FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2
+ AND parent_number=$3
+ AND NOT ($4::boolean AND COALESCE(CASE WHEN complete THEN watermark ELSE scan_started_at END, '-infinity'::timestamptz)
+   < GREATEST($5::timestamptz, $6::timestamptz))
+)
+`
+
+type ReviewChildNeedsRegistrationParams struct {
+	RepositoryID     int64
+	ParentID         int64
+	ParentNumber     int64
+	RefreshCompleted bool
+	UpdatedAt        pgtype.Timestamptz
+	RescanBefore     pgtype.Timestamptz
+}
+
+func (q *Queries) ReviewChildNeedsRegistration(ctx context.Context, arg ReviewChildNeedsRegistrationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reviewChildNeedsRegistration,
+		arg.RepositoryID,
+		arg.ParentID,
+		arg.ParentNumber,
+		arg.RefreshCompleted,
+		arg.UpdatedAt,
+		arg.RescanBefore,
+	)
+	var not_exists bool
+	err := row.Scan(&not_exists)
+	return not_exists, err
 }
 
 const setCredentialThrottle = `-- name: SetCredentialThrottle :exec

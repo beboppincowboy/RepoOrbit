@@ -96,7 +96,7 @@ func (d *Deps) syncChild(ctx context.Context, job jobs.Job, fence jobs.ClaimFenc
 		}
 		// A scan is stable when it repeats the previous one, or when it fit in one response ($5): the two-scan rule
 		// guards against items shifting between pages, which a single page cannot suffer.
-		_, err = tx.Exec(ctx, `UPDATE activity_children SET complete=($5 OR COALESCE(previous_scan=current_scan,false)),watermark=CASE WHEN $5 OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,last_success_at=CASE WHEN $5 OR previous_scan=current_scan THEN $4 ELSE last_success_at END,previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,cursor='' WHERE repository_id=$1 AND resource=$2 AND parent_id=$3`, repoID, resource, parentID, d.Clock.Now(), cursor == "")
+		_, err = tx.Exec(ctx, `UPDATE activity_children SET complete=NOT rescan_requested AND ($5 OR COALESCE(previous_scan=current_scan,false)),rescan_requested=false,watermark=CASE WHEN $5 OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,last_success_at=CASE WHEN $5 OR previous_scan=current_scan THEN $4 ELSE last_success_at END,previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,cursor='' WHERE repository_id=$1 AND resource=$2 AND parent_id=$3`, repoID, resource, parentID, d.Clock.Now(), cursor == "")
 		return err
 	})
 	if err != nil {

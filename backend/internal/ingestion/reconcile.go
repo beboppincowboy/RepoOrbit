@@ -74,16 +74,13 @@ func RecheckEligibility(ctx context.Context, tx pgx.Tx, userID int64, now time.T
 		if err := jobs.Resume(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey(id), now); err != nil {
 			return err
 		}
-		if err := jobs.Resume(ctx, tx, jobs.KindActivityIssues, repoKey(id), now); err != nil {
-			return err
-		}
-		if err := jobs.Resume(ctx, tx, jobs.KindActivityPullRequests, repoKey(id), now); err != nil {
-			return err
-		}
-		for _, kind := range eventStreamKinds {
+		for _, kind := range activityParentKinds {
 			if err := jobs.Resume(ctx, tx, kind, repoKey(id), now); err != nil {
 				return err
 			}
+		}
+		if err := RequestActivity(ctx, tx, id, now); err != nil {
+			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT parent_id FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND NOT complete`, id)
 		if err != nil {
@@ -97,9 +94,6 @@ func RecheckEligibility(ctx context.Context, tx pgx.Tx, userID int64, now time.T
 			if err := jobs.Resume(ctx, tx, jobs.KindActivityReviews, childKey(id, parent), now); err != nil {
 				return err
 			}
-		}
-		if err := RequestActivity(ctx, tx, id, now); err != nil {
-			return err
 		}
 	}
 	return jobs.Resume(ctx, tx, jobs.KindStarReconcile, userKey(userID), now)
@@ -217,14 +211,14 @@ func StartScheduler(ctx context.Context, d SchedulerDeps) <-chan struct{} {
 
 func (d SchedulerDeps) pollMetadata(ctx context.Context, now time.Time) error {
 	return db.InTx(ctx, d.Pool, func(tx pgx.Tx) error {
-		if err := accessfence.InvalidateAccess(ctx, tx, accessfence.ScopeGlobal, 0); err != nil {
-			return err
-		}
 		ids, err := db.New(tx).ListFollowedRepositoryIDs(ctx)
 		if err != nil {
 			return err
 		}
-		return d.enqueueAndResume(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey, ids, now, MetadataPollInterval)
+		if err := d.enqueueAndResume(ctx, tx, jobs.KindRepoMetadataRefresh, repoKey, ids, now, MetadataPollInterval); err != nil {
+			return err
+		}
+		return accessfence.InvalidateAccess(ctx, tx, accessfence.ScopeGlobal, 0)
 	})
 }
 

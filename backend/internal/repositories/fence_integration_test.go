@@ -114,7 +114,7 @@ func TestFreshReadWithholdsWhenFenceBumpsDuringFetch(t *testing.T) {
 
 func wireEligibility(e *env) {
 	e.repos.OnSelect = func(ctx context.Context, tx pgx.Tx, repoID int64) error {
-		_, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID)
+		_, err := ingestion.RequestMetadataRefresh(ctx, tx, repoID, time.Now())
 		return err
 	}
 	e.repos.OnEligibilityChange = func(ctx context.Context, tx pgx.Tx, userID int64) error {

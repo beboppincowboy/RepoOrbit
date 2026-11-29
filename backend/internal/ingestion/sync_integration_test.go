@@ -131,7 +131,7 @@ func TestIssueResumeReconcilesChangedPagesAndRejectsLostClaim(t *testing.T) {
 	if err = e.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM activity_issues),page FROM activity_resources WHERE repository_id=70 AND resource='issues'`).Scan(&count, &page); err != nil || count != 0 || page != 1 {
 		t.Fatalf("lost claim wrote: %d %d %v", count, page, err)
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 2; i++ {
 		if err = e.deps.SyncIssues(ctx, job, txFence{pool: e.pool}); err != nil {
 			if _, ok := err.(*jobs.Defer); !ok {
 				t.Fatal(err)
