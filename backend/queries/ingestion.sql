@@ -53,8 +53,12 @@ VALUES (sqlc.arg(repository_id), sqlc.arg(resource), COALESCE((SELECT boundary F
 ON CONFLICT DO NOTHING;
 
 -- name: ReopenActivityResource :exec
-UPDATE activity_resources SET phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL,generation=generation+1
-WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource) AND (phase='current' OR sqlc.arg(restart_active)::boolean)
+UPDATE activity_resources SET
+ phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,
+ previous_scan=CASE WHEN phase='current' THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN phase='current' THEN 1 ELSE 0 END,
+ rescan_requested=(phase <> 'current')
+WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource) AND (phase='current' OR sqlc.arg(signal_active)::boolean)
 AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=sqlc.arg(job_key) AND kind=sqlc.arg(job_kind) AND state='dead');
 
 -- name: ReviewChildNeedsRegistration :one
@@ -73,19 +77,21 @@ WHERE (activity_children.complete AND sqlc.arg(refresh_completed)::boolean AND (
 SELECT EXISTS(SELECT 1 FROM activity_children WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id));
 
 -- name: ReopenReviewChild :execrows
-UPDATE activity_children SET cursor='', complete=false, generation=generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
+UPDATE activity_children SET complete=false, rescan_requested=NOT complete,
+ previous_scan=CASE WHEN complete THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN complete THEN 1 ELSE 0 END
 WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND parent_id=sqlc.arg(parent_id);
 
 -- name: BeginActivityConfirmation :exec
-UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,previous_scan=current_scan,current_scan='{}'
+UPDATE activity_resources SET phase='catchup',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}'
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
 -- name: FinishActivityScan :exec
 UPDATE activity_resources SET
- phase=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN 'current' ELSE 'catchup' END,
+ phase=CASE WHEN NOT rescan_requested AND (sqlc.arg(single_page)::boolean OR previous_scan=current_scan) THEN 'current' ELSE 'catchup' END,
  watermark=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
  last_success_at=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN sqlc.arg(finished_at)::timestamptz ELSE last_success_at END,
- previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
+ rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
 -- name: LockPullRequestScan :one

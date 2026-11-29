@@ -12,7 +12,7 @@ import (
 )
 
 const beginActivityConfirmation = `-- name: BeginActivityConfirmation :exec
-UPDATE activity_resources SET phase='catchup',page=1,cursor='',scan_started_at=NULL,previous_scan=current_scan,current_scan='{}'
+UPDATE activity_resources SET phase='catchup',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}'
 WHERE repository_id=$1 AND resource=$2
 `
 
@@ -45,10 +45,10 @@ func (q *Queries) EnsureActivityResource(ctx context.Context, arg EnsureActivity
 
 const finishActivityScan = `-- name: FinishActivityScan :exec
 UPDATE activity_resources SET
- phase=CASE WHEN $1::boolean OR previous_scan=current_scan THEN 'current' ELSE 'catchup' END,
+ phase=CASE WHEN NOT rescan_requested AND ($1::boolean OR previous_scan=current_scan) THEN 'current' ELSE 'catchup' END,
  watermark=CASE WHEN $1::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
  last_success_at=CASE WHEN $1::boolean OR previous_scan=current_scan THEN $2::timestamptz ELSE last_success_at END,
- previous_scan=current_scan,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
+ rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=$3 AND resource=$4
 `
 
@@ -322,24 +322,28 @@ func (q *Queries) RegisterReviewChild(ctx context.Context, arg RegisterReviewChi
 }
 
 const reopenActivityResource = `-- name: ReopenActivityResource :exec
-UPDATE activity_resources SET phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,page=1,cursor='',scan_started_at=NULL,current_scan='{}',previous_scan=NULL,generation=generation+1
+UPDATE activity_resources SET
+ phase=CASE WHEN phase='current' THEN 'catchup' ELSE phase END,
+ previous_scan=CASE WHEN phase='current' THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN phase='current' THEN 1 ELSE 0 END,
+ rescan_requested=(phase <> 'current')
 WHERE repository_id=$1 AND resource=$2 AND (phase='current' OR $3::boolean)
 AND NOT EXISTS (SELECT 1 FROM jobs WHERE key=$4 AND kind=$5 AND state='dead')
 `
 
 type ReopenActivityResourceParams struct {
-	RepositoryID  int64
-	Resource      string
-	RestartActive bool
-	JobKey        string
-	JobKind       string
+	RepositoryID int64
+	Resource     string
+	SignalActive bool
+	JobKey       string
+	JobKind      string
 }
 
 func (q *Queries) ReopenActivityResource(ctx context.Context, arg ReopenActivityResourceParams) error {
 	_, err := q.db.Exec(ctx, reopenActivityResource,
 		arg.RepositoryID,
 		arg.Resource,
-		arg.RestartActive,
+		arg.SignalActive,
 		arg.JobKey,
 		arg.JobKind,
 	)
@@ -347,7 +351,9 @@ func (q *Queries) ReopenActivityResource(ctx context.Context, arg ReopenActivity
 }
 
 const reopenReviewChild = `-- name: ReopenReviewChild :execrows
-UPDATE activity_children SET cursor='', complete=false, generation=generation+1, scan_started_at=NULL, previous_scan=NULL, current_scan='{}'
+UPDATE activity_children SET complete=false, rescan_requested=NOT complete,
+ previous_scan=CASE WHEN complete THEN NULL ELSE previous_scan END,
+ generation=generation+CASE WHEN complete THEN 1 ELSE 0 END
 WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2
 `
 

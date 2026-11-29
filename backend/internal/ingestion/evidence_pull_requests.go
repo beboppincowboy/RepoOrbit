@@ -81,7 +81,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		page := data.(pullRequestPage)
 		if page.disabled {
 			skipped = true
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, CodePullRequestsDisabled)
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, CodePullRequestsDisabled)
 			return err
 		}
 		ids := make([]int64, 0, len(page.items))

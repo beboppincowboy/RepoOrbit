@@ -140,11 +140,11 @@ func ensureAndLockActivityResources(ctx context.Context, tx pgx.Tx, repoID int64
 	return nil
 }
 
-func reopenActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, restartActive bool) error {
+func reopenActivityResources(ctx context.Context, tx pgx.Tx, repoID int64, resources []string, signalActive bool) error {
 	resources = append([]string(nil), resources...)
 	slices.Sort(resources)
 	for _, resource := range slices.Compact(resources) {
-		if err := db.New(tx).ReopenActivityResource(ctx, db.ReopenActivityResourceParams{RestartActive: restartActive, RepositoryID: repoID, Resource: resource, JobKey: repoKey(repoID), JobKind: "activity_" + resource}); err != nil {
+		if err := db.New(tx).ReopenActivityResource(ctx, db.ReopenActivityResourceParams{SignalActive: signalActive, RepositoryID: repoID, Resource: resource, JobKey: repoKey(repoID), JobKind: "activity_" + resource}); err != nil {
 			return err
 		}
 	}

@@ -109,7 +109,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		committed = true
 		if p.permissionDenied {
 			denied = true
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
 			return err
 		}
 		ids, err := commitDeliveryStage(ctx, tx, repoID, stage, boundary, p)
@@ -151,7 +151,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET cursor='r:',page=1,previous_scan=NULL,current_scan='{}' WHERE repository_id=$1 AND resource=$2`, repoID, resource)
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
+		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,rescan_requested=false,watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
 		return err
 	})
 	if err != nil || !committed || denied {
