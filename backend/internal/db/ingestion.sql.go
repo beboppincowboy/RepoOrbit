@@ -143,7 +143,7 @@ func (q *Queries) HasReviewChild(ctx context.Context, arg HasReviewChildParams) 
 	return exists, err
 }
 
-const isDeliveryScanStable = `-- name: IsDeliveryScanStable :one
+const isActivityScanStable = `-- name: IsActivityScanStable :one
 SELECT COALESCE($1::boolean OR previous_scan=current_scan
  OR ($2::boolean AND NOT EXISTS (
    SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
@@ -151,15 +151,15 @@ SELECT COALESCE($1::boolean OR previous_scan=current_scan
 WHERE activity_resources.repository_id=$3 AND resource=$4
 `
 
-type IsDeliveryScanStableParams struct {
+type IsActivityScanStableParams struct {
 	SinglePage   bool
 	Workflows    bool
 	RepositoryID int64
 	Resource     string
 }
 
-func (q *Queries) IsDeliveryScanStable(ctx context.Context, arg IsDeliveryScanStableParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isDeliveryScanStable,
+func (q *Queries) IsActivityScanStable(ctx context.Context, arg IsActivityScanStableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isActivityScanStable,
 		arg.SinglePage,
 		arg.Workflows,
 		arg.RepositoryID,

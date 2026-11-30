@@ -74,8 +74,9 @@ func TestPullRequestCatchupStopsAtWatermark(t *testing.T) {
 	signalActivity(t, e, id, false)
 	before = hits()
 	drain(t, sync)
-	if got := hits() - before; got != 4 {
-		t.Fatalf("multi-page catch-up requests=%d, want two passes of two pages", got)
+	// A newest-first scan only ever repeats items when updates land mid-scan, so one pass settles it.
+	if got := hits() - before; got != 2 {
+		t.Fatalf("multi-page catch-up requests=%d, want one pass of two pages", got)
 	}
 	stored(251)
 }
