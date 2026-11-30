@@ -138,7 +138,7 @@ func apiError(resp *http.Response) *APIError {
 		e.RetryAt = time.Now().Add(time.Minute) // GitHub gave no usable time
 		if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil && secs > 0 {
 			e.RetryAt = time.Now().Add(time.Duration(secs) * time.Second)
-		} else if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && reset > 0 {
+		} else if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); !secondary && err == nil && reset > 0 {
 			e.RetryAt = time.Unix(reset, 0)
 		}
 	}

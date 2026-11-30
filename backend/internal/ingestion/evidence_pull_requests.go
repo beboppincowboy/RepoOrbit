@@ -41,10 +41,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if !ok {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, code)
-			return err
-		})
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, code)
 	}()
 	var phase, cursor string
 	var generation int64
@@ -128,7 +125,10 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "pull_requests"})
 			return err
 		}
-		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{SinglePage: cursor == "", RepositoryID: repoID, Resource: "pull_requests"})
+		// Updates during a newest-first scan only move items to the top, repeating others, and anything moved is newer
+		// than scan_started_at, so the next scan lists it: such a scan settles in one pass.
+		settled := cursor == "" || newestUpdatedFirst(cursor)
+		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{SinglePage: settled, RepositoryID: repoID, Resource: "pull_requests"})
 		if err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 				return err
 			}
 		}
-		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "pull_requests", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
+		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "pull_requests", SinglePage: settled, FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
 		return err
 	})
 	if err != nil || skipped {

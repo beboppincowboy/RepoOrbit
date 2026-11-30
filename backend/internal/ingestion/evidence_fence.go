@@ -17,6 +17,17 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
+// recordFailureCode commits a handler's last_error_code under its claim. A lost write only leaves that status stale,
+// so it is logged rather than returned.
+func recordFailureCode(ctx context.Context, fence jobs.ClaimFence, query string, args ...any) {
+	if err := fence.Commit(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, query, args...)
+		return err
+	}); err != nil {
+		slog.Error("ingestion: record activity failure", "error_class", platform.ErrorClass(err))
+	}
+}
+
 // withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing.
 func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (any, error), commit func(pgx.Tx, any) error) error {
 	q := db.New(d.Pool)

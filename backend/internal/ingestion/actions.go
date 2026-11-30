@@ -3,7 +3,6 @@ package ingestion
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
-	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
 type deliveryFetcher interface {
@@ -50,12 +48,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		if err != nil {
 			return
 		}
-		if err := fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
-			return err
-		}); err != nil {
-			slog.Error("ingestion: record activity failure", "error_class", platform.ErrorClass(err))
-		}
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
 	}()
 	repoID, err := parseRepoKey(job.Key)
 	if err != nil {

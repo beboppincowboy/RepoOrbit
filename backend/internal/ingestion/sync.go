@@ -34,12 +34,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if err != nil {
 			return
 		}
-		if err := fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, code)
-			return err
-		}); err != nil {
-			slog.Error("ingestion: record activity failure", "error_class", platform.ErrorClass(err))
-		}
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, code)
 	}()
 	repoID, err := parseRepoKey(job.Key)
 	if err != nil {
