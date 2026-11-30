@@ -108,3 +108,43 @@ func TestChildPoolPerCredentialLimitAndFatalCancellation(t *testing.T) {
 		t.Fatal("sibling was not joined")
 	}
 }
+
+func TestChildPoolCancellationWaitingOnGlobalSlot(t *testing.T) {
+	pool := NewChildPool(2, 1)
+	as := func(ctx context.Context, id int64) context.Context {
+		return context.WithValue(ctx, childCredentialKey{}, childCredential{"user", id})
+	}
+	release, err := pool.acquire(as(context.Background(), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Credential 1 has a second slot free, so the canceled acquire gets as far as the full global limit.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := pool.acquire(as(ctx, 1)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting: %v", err)
+	}
+	if held := len(pool.credentials[childCredential{"user", 1}].sem); held != 1 {
+		t.Fatalf("credential slots held=%d, want only the holder's", held)
+	}
+	release()
+	if len(pool.global) != 0 || len(pool.credentials) != 0 {
+		t.Fatal("slots leaked")
+	}
+}
+
+func TestChildPoolRateLimitWinsOtherFailure(t *testing.T) {
+	var both sync.WaitGroup
+	both.Add(2)
+	// The server error sits first in item order, so only precedence can pick the rate limit.
+	failures := []*githubapp.APIError{{Status: http.StatusInternalServerError}, {Status: http.StatusForbidden, RetryAt: time.Now().Add(time.Minute)}}
+	_, err := mapChildren(context.Background(), NewChildPool(2, 2), failures, func(_ context.Context, failure *githubapp.APIError) (int, error) {
+		both.Done()
+		both.Wait()
+		return 0, failure
+	})
+	var api *githubapp.APIError
+	if !errors.As(err, &api) || !api.RateLimited() {
+		t.Fatalf("got %v", err)
+	}
+}
