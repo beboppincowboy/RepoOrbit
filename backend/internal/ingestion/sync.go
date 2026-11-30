@@ -87,15 +87,21 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 					links   []githubapp.IssuePRLink
 					fetched bool
 				}
-				results, linkErr := mapChildren(ctx, d.childPool(), items, func(childCtx context.Context, issue githubapp.Issue) (timelineResult, error) {
+				// Only eligible issues take a pool slot.
+				var eligible []githubapp.Issue
+				for _, issue := range items {
 					if issue.PullRequest != nil || issue.Number <= 0 || (issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))) {
-						return timelineResult{}, nil
+						continue
 					}
+					eligible = append(eligible, issue)
+				}
+				results, linkErr := mapChildren(ctx, d.childPool(), eligible, func(childCtx context.Context, issue githubapp.Issue) (timelineResult, error) {
 					found, err := timeline.FetchIssueTimelinePRLinks(childCtx, token, repo.FullName, issue.Number)
 					if err != nil {
 						if failsIssuePage(childCtx, err) {
 							return timelineResult{}, err
 						}
+						// Not fetched: the commit keeps the issue's stored links.
 						slog.Warn("issue timeline skipped", "error_class", platform.ErrorClass(err))
 						return timelineResult{}, nil
 					}
@@ -107,7 +113,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 				links = make(map[int64][]githubapp.IssuePRLink)
 				for i, result := range results {
 					if result.fetched {
-						links[items[i].Number] = result.links
+						links[eligible[i].Number] = result.links
 					}
 				}
 			}
@@ -184,7 +190,13 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 // rejected credential or forbidden) rather than skip that one issue's links.
 func failsIssuePage(ctx context.Context, err error) bool {
 	var api *githubapp.APIError
-	return ctx.Err() != nil || errors.Is(err, githubapp.ErrPermissionDenied) || errors.As(err, &api) && (api.RateLimited() || api.Unauthorized() || api.Status == http.StatusForbidden)
+	return ctx.Err() != nil || forbiddenOrLimited(err) || errors.As(err, &api) && api.Unauthorized()
+}
+
+// forbiddenOrLimited reports a refusal that every request on the same credential would meet.
+func forbiddenOrLimited(err error) bool {
+	var api *githubapp.APIError
+	return errors.Is(err, githubapp.ErrPermissionDenied) || errors.As(err, &api) && (api.RateLimited() || api.Status == http.StatusForbidden)
 }
 
 // ProjectIssue upserts one GitHub issue (from a sync page or a create response) with its labels and assignees into the

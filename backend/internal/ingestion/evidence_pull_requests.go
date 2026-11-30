@@ -128,7 +128,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "pull_requests"})
 			return err
 		}
-		stable, err := db.New(tx).IsDeliveryScanStable(ctx, db.IsDeliveryScanStableParams{SinglePage: cursor == "", RepositoryID: repoID, Resource: "pull_requests"})
+		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{SinglePage: cursor == "", RepositoryID: repoID, Resource: "pull_requests"})
 		if err != nil {
 			return err
 		}

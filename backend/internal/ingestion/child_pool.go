@@ -92,6 +92,9 @@ func mapChildren[T, R any](ctx context.Context, pool *ChildPool, items []T, fn f
 	errs := make([]error, len(items))
 	var wg sync.WaitGroup
 	for i, item := range items {
+		if errs[i] = ctx.Err(); errs[i] != nil {
+			break // a failed sibling or the caller ended the batch
+		}
 		release, err := pool.acquire(ctx)
 		if err != nil {
 			errs[i] = err
@@ -117,10 +120,7 @@ func mapChildren[T, R any](ctx context.Context, pool *ChildPool, items []T, fn f
 		if errors.As(err, &api) && api.Unauthorized() {
 			return nil, err
 		}
-		var firstAPI *githubapp.APIError
-		fatal := errors.Is(err, githubapp.ErrPermissionDenied) || errors.As(err, &api) && (api.RateLimited() || api.Status == 403)
-		firstFatal := errors.Is(first, githubapp.ErrPermissionDenied) || errors.As(first, &firstAPI) && (firstAPI.RateLimited() || firstAPI.Status == 403)
-		if first == nil || fatal && !firstFatal || errors.Is(first, context.Canceled) && !errors.Is(err, context.Canceled) {
+		if first == nil || forbiddenOrLimited(err) && !forbiddenOrLimited(first) || errors.Is(first, context.Canceled) && !errors.Is(err, context.Canceled) {
 			first = err
 		}
 	}
