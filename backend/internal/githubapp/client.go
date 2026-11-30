@@ -129,7 +129,12 @@ func rateLimitHeaders(h http.Header) bool {
 func apiError(resp *http.Response) *APIError {
 	e := &APIError{Status: resp.StatusCode}
 	h := resp.Header
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && rateLimitHeaders(h)) {
+	secondary := false
+	if resp.StatusCode == http.StatusForbidden && !rateLimitHeaders(h) && resp.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		secondary = secondaryRateLimitMessage(body)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && (rateLimitHeaders(h) || secondary)) {
 		e.RetryAt = time.Now().Add(time.Minute) // GitHub gave no usable time
 		if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil && secs > 0 {
 			e.RetryAt = time.Now().Add(time.Duration(secs) * time.Second)

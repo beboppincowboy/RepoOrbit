@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
@@ -108,7 +110,8 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if d.InstallationCredentials != nil && installation != 0 {
 			kind, credentialID = "installation", installation
 		}
-		data, err := fetch(githubapp.WithCredentialContext(ctx, kind, credentialID), fetchToken, before.Repo)
+		fetchCtx := context.WithValue(ctx, childCredentialKey{}, childCredential{kind: kind, id: credentialID})
+		data, err := fetch(githubapp.WithCredentialContext(fetchCtx, kind, credentialID), fetchToken, before.Repo)
 		if err != nil && fetchToken != token {
 			var api *githubapp.APIError
 			if errors.As(err, &api) && api.Unauthorized() {
@@ -135,7 +138,9 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 				continue
 			}
 			if errors.As(err, &api) && api.Unauthorized() {
-				_ = d.Tokens.Revoke(ctx, uid)
+				if err := d.Tokens.Revoke(ctx, uid); err != nil {
+					slog.Error("ingestion: revoke failed", "error_class", platform.ErrorClass(err))
+				}
 				continue
 			}
 			return errors.New("activity fetch failed")

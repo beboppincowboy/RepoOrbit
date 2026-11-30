@@ -86,3 +86,17 @@ func TestIssueTimelineUsesOnlySameRepositoryPullRequests(t *testing.T) {
 		t.Fatalf("links=%+v err=%v", links, err)
 	}
 }
+
+func TestSecondaryRateLimitIsNotPermissionDenied(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "42")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. secret-marker"}`))
+	}))
+	defer server.Close()
+	_, _, err := New("", "", "", server.URL, "").FetchWorkflowRuns(context.Background(), "token", "a/b", "")
+	var api *APIError
+	if !errors.As(err, &api) || !api.RateLimited() || errors.Is(err, ErrPermissionDenied) || strings.Contains(err.Error(), "secret-marker") {
+		t.Fatalf("error=%v", err)
+	}
+}

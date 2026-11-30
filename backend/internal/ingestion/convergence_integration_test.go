@@ -160,6 +160,18 @@ func TestMultiPageBackfillSettlesAfterTwoScans(t *testing.T) {
 			t.Errorf("%s: got %d requests, want %d", path, got, want)
 		}
 	}
+	// Each of the two scans fetches one timeline per issue and one jobs page per run.
+	// The pre-#59 baseline on this fixture made 303 timeline and 404 jobs requests.
+	for i := 1; i <= len(issues); i++ {
+		for _, path := range []string{
+			fmt.Sprintf("/repos/alice/multi/issues/%d/timeline", i),
+			fmt.Sprintf("/repos/alice/multi/actions/runs/%d/jobs", i),
+		} {
+			if got := e.gh.Hits(path); got != 2 {
+				t.Errorf("%s: got %d requests, want 2", path, got)
+			}
+		}
+	}
 }
 
 func TestDeliveryRescanDefersDestructiveReconciliation(t *testing.T) {
