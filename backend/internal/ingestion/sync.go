@@ -34,10 +34,12 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if err != nil {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
+		if err := fence.Commit(ctx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, code)
 			return err
-		})
+		}); err != nil {
+			slog.Error("ingestion: record activity failure", "error_class", platform.ErrorClass(err))
+		}
 	}()
 	repoID, err := parseRepoKey(job.Key)
 	if err != nil {
@@ -81,21 +83,32 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		items, next, err = fetcher.FetchIssuesCursor(ctx, token, repo.FullName, cursor)
 		if err == nil {
 			if timeline, ok := d.GitHub.(issueTimelineFetcher); ok {
-				links = make(map[int64][]githubapp.IssuePRLink)
-				for _, issue := range items {
+				type timelineResult struct {
+					links   []githubapp.IssuePRLink
+					fetched bool
+				}
+				results, linkErr := mapChildren(ctx, d.childPool(), items, func(childCtx context.Context, issue githubapp.Issue) (timelineResult, error) {
 					if issue.PullRequest != nil || issue.Number <= 0 || (issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))) {
-						continue
+						return timelineResult{}, nil
 					}
-					found, linkErr := timeline.FetchIssueTimelinePRLinks(ctx, token, repo.FullName, issue.Number)
-					if linkErr != nil {
-						if failsIssuePage(ctx, linkErr) {
-							return nil, linkErr
+					found, err := timeline.FetchIssueTimelinePRLinks(childCtx, token, repo.FullName, issue.Number)
+					if err != nil {
+						if failsIssuePage(childCtx, err) {
+							return timelineResult{}, err
 						}
-						// No map entry: the commit keeps the issue's stored links.
-						slog.Warn("issue timeline skipped", "error_class", platform.ErrorClass(linkErr))
-						continue
+						slog.Warn("issue timeline skipped", "error_class", platform.ErrorClass(err))
+						return timelineResult{}, nil
 					}
-					links[issue.Number] = found
+					return timelineResult{links: found, fetched: true}, nil
+				})
+				if linkErr != nil {
+					return nil, linkErr
+				}
+				links = make(map[int64][]githubapp.IssuePRLink)
+				for i, result := range results {
+					if result.fetched {
+						links[items[i].Number] = result.links
+					}
 				}
 			}
 		}
@@ -171,7 +184,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 // rejected credential or forbidden) rather than skip that one issue's links.
 func failsIssuePage(ctx context.Context, err error) bool {
 	var api *githubapp.APIError
-	return ctx.Err() != nil || errors.As(err, &api) && (api.RateLimited() || api.Unauthorized() || api.Status == http.StatusForbidden)
+	return ctx.Err() != nil || errors.Is(err, githubapp.ErrPermissionDenied) || errors.As(err, &api) && (api.RateLimited() || api.Unauthorized() || api.Status == http.StatusForbidden)
 }
 
 // ProjectIssue upserts one GitHub issue (from a sync page or a create response) with its labels and assignees into the

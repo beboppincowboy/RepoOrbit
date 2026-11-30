@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -525,24 +526,22 @@ func (s *Server) repoIssues(w http.ResponseWriter, r *http.Request, login string
 	items := append([]IssueFixture(nil), s.issues[id]...)
 	s.mu.Unlock()
 
-	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
-	pg, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if per < 1 || per > 100 {
-		per = 30
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		since, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
+			return
+		}
+		items = slices.DeleteFunc(items, func(i IssueFixture) bool { return i.UpdatedAt.Before(since) })
 	}
-	if pg < 1 {
-		pg = 1
+	items, ok := listOrder(r.URL.Query(), items, "desc", func(i IssueFixture) (time.Time, int64) { return i.UpdatedAt, i.ID })
+	if !ok {
+		http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
+		return
 	}
-	lo, hi := min((pg-1)*per, len(items)), min(pg*per, len(items))
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if hi < len(items) {
-		w.Header().Set("Link", fmt.Sprintf(`<%s://%s%s?state=all&per_page=%d&page=%d>; rel="next"`, scheme, r.Host, r.URL.Path, per, pg+1))
-	}
-	out := make([]map[string]any, 0, hi-lo)
-	for _, issue := range items[lo:hi] {
+	pageItems := paginateFixture(w, r, items) // its next link carries since, sort and direction forward
+	out := make([]map[string]any, 0, len(pageItems))
+	for _, issue := range pageItems {
 		out = append(out, issueJSON(r, issue))
 	}
 	writeJSON(w, out)

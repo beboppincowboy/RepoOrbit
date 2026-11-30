@@ -112,6 +112,21 @@ func validActivityUser(u *IssueUser) bool {
 	return u == nil || (u.ID > 0 && u.Login != "" && u.Type != "")
 }
 
+// validListOrder accepts GitHub's default order, or an updated-time order with an explicit direction (/pulls would
+// otherwise silently default to ascending). since, when present, must be an RFC 3339 time.
+func validListOrder(p url.Values) bool {
+	if p.Has("since") {
+		if _, err := time.Parse(time.RFC3339, p.Get("since")); err != nil {
+			return false
+		}
+	}
+	if !p.Has("sort") {
+		return !p.Has("direction")
+	}
+	direction := p.Get("direction")
+	return p.Get("sort") == "updated" && (direction == "asc" || direction == "desc")
+}
+
 // activityPage stores only the query as a cursor, retaining repository identity across renames.
 func (c *Client) activityPage(ctx context.Context, token, fullName, suffix, cursor string, all bool, out any) (string, error) {
 	parts := strings.Split(fullName, "/")
@@ -130,7 +145,7 @@ func (c *Client) activityPage(ctx context.Context, token, fullName, suffix, curs
 	}
 	validQuery := func(q string) bool {
 		p, e := url.ParseQuery(q)
-		return e == nil && q != "" && !strings.ContainsAny(q, "#\r\n") && (!all || p.Get("state") == "all")
+		return e == nil && q != "" && !strings.ContainsAny(q, "#\r\n") && (!all || p.Get("state") == "all") && validListOrder(p)
 	}
 	if !validQuery(cursor) {
 		return "", fmt.Errorf("github: invalid activity cursor")

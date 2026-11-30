@@ -42,6 +42,22 @@ func registerReviewChild(ctx context.Context, tx pgx.Tx, repoID, parentID, numbe
 	return q.RegisterReviewChild(ctx, db.RegisterReviewChildParams(params))
 }
 
+// reopenStaleReviewChildren reopens every finished review history older than reviewRescanAge, including those of
+// pull requests an incremental scan no longer lists. Each child takes its job row before its checkpoint row.
+// ponytail: one transaction for all stale children; batch it if a repository's sweep gets slow.
+func reopenStaleReviewChildren(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time) error {
+	stale, err := db.New(tx).ListStaleReviewChildren(ctx, db.ListStaleReviewChildrenParams{RepositoryID: repoID, RescanBefore: pgtype.Timestamptz{Time: now.Add(-reviewRescanAge), Valid: true}})
+	if err != nil {
+		return err
+	}
+	for _, child := range stale {
+		if err = registerReviewChild(ctx, tx, repoID, child.ParentID, child.ParentNumber, time.Time{}, true, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RequestMetadataRefresh enqueues a metadata refresh for repoID inside tx, only when the repository
 // has at least one active, follow-eligible selection (ordinary events never import
 // unselected repositories). Used by selection changes, webhooks and polls. A refresh requested while one

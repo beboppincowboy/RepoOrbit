@@ -129,7 +129,12 @@ func rateLimitHeaders(h http.Header) bool {
 func apiError(resp *http.Response) *APIError {
 	e := &APIError{Status: resp.StatusCode}
 	h := resp.Header
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && rateLimitHeaders(h)) {
+	secondary := false
+	if resp.StatusCode == http.StatusForbidden && !rateLimitHeaders(h) && resp.Body != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		secondary = secondaryRateLimitMessage(body)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && (rateLimitHeaders(h) || secondary)) {
 		e.RetryAt = time.Now().Add(time.Minute) // GitHub gave no usable time
 		if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil && secs > 0 {
 			e.RetryAt = time.Now().Add(time.Duration(secs) * time.Second)
@@ -291,7 +296,7 @@ func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor 
 		cursor = "state=all&per_page=100"
 	}
 	params, err := url.ParseQuery(cursor)
-	if err != nil || strings.ContainsAny(cursor, "#\r\n") || params.Get("state") != "all" {
+	if err != nil || strings.ContainsAny(cursor, "#\r\n") || params.Get("state") != "all" || !validListOrder(params) {
 		return nil, "", fmt.Errorf("github: invalid issue cursor")
 	}
 	requestURL := *endpoint
@@ -355,7 +360,7 @@ func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor 
 			return nil, "", fmt.Errorf("github: unsafe issue pagination")
 		}
 		params, err := url.ParseQuery(target.RawQuery)
-		if err != nil || params.Get("state") != "all" {
+		if err != nil || params.Get("state") != "all" || !validListOrder(params) {
 			return nil, "", fmt.Errorf("github: invalid issue pagination")
 		}
 		next = target.RawQuery
