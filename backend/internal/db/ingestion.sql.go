@@ -196,6 +196,42 @@ func (q *Queries) ListEligibleSelectors(ctx context.Context, repositoryID int64)
 	return items, nil
 }
 
+const listStaleReviewChildren = `-- name: ListStaleReviewChildren :many
+SELECT parent_id,parent_number FROM activity_children
+WHERE repository_id=$1 AND resource='reviews' AND complete AND watermark < $2::timestamptz
+ORDER BY parent_id
+`
+
+type ListStaleReviewChildrenParams struct {
+	RepositoryID int64
+	RescanBefore pgtype.Timestamptz
+}
+
+type ListStaleReviewChildrenRow struct {
+	ParentID     int64
+	ParentNumber int64
+}
+
+func (q *Queries) ListStaleReviewChildren(ctx context.Context, arg ListStaleReviewChildrenParams) ([]ListStaleReviewChildrenRow, error) {
+	rows, err := q.db.Query(ctx, listStaleReviewChildren, arg.RepositoryID, arg.RescanBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaleReviewChildrenRow
+	for rows.Next() {
+		var i ListStaleReviewChildrenRow
+		if err := rows.Scan(&i.ParentID, &i.ParentNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActivityResources = `-- name: LockActivityResources :many
 SELECT resource FROM activity_resources
 WHERE repository_id = $1 AND resource = ANY($2::text[])
@@ -249,7 +285,7 @@ func (q *Queries) LockEligibleSelection(ctx context.Context, arg LockEligibleSel
 }
 
 const lockPullRequestScan = `-- name: LockPullRequestScan :one
-SELECT phase,cursor,generation,previous_scan FROM activity_resources
+SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE
 `
 
@@ -258,6 +294,7 @@ type LockPullRequestScanRow struct {
 	Cursor       string
 	Generation   int64
 	PreviousScan []int64
+	Watermark    pgtype.Timestamptz
 }
 
 func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (LockPullRequestScanRow, error) {
@@ -268,6 +305,7 @@ func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (
 		&i.Cursor,
 		&i.Generation,
 		&i.PreviousScan,
+		&i.Watermark,
 	)
 	return i, err
 }

@@ -291,7 +291,7 @@ func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor 
 		cursor = "state=all&per_page=100"
 	}
 	params, err := url.ParseQuery(cursor)
-	if err != nil || strings.ContainsAny(cursor, "#\r\n") || params.Get("state") != "all" {
+	if err != nil || strings.ContainsAny(cursor, "#\r\n") || params.Get("state") != "all" || !validListOrder(params) {
 		return nil, "", fmt.Errorf("github: invalid issue cursor")
 	}
 	requestURL := *endpoint
@@ -355,7 +355,7 @@ func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor 
 			return nil, "", fmt.Errorf("github: unsafe issue pagination")
 		}
 		params, err := url.ParseQuery(target.RawQuery)
-		if err != nil || params.Get("state") != "all" {
+		if err != nil || params.Get("state") != "all" || !validListOrder(params) {
 			return nil, "", fmt.Errorf("github: invalid issue pagination")
 		}
 		next = target.RawQuery

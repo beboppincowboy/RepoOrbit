@@ -105,8 +105,13 @@ UPDATE activity_resources SET
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
 -- name: LockPullRequestScan :one
-SELECT phase,cursor,generation,previous_scan FROM activity_resources
+SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests' FOR UPDATE;
+
+-- name: ListStaleReviewChildren :many
+SELECT parent_id,parent_number FROM activity_children
+WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND complete AND watermark < sqlc.arg(rescan_before)::timestamptz
+ORDER BY parent_id;
 
 -- name: IsDeliveryScanStable :one
 SELECT COALESCE(sqlc.arg(single_page)::boolean OR previous_scan=current_scan
