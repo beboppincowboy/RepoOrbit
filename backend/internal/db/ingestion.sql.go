@@ -310,6 +310,16 @@ func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (
 	return i, err
 }
 
+const markPullRequestFullScan = `-- name: MarkPullRequestFullScan :exec
+UPDATE activity_resources SET full_scan_at=scan_started_at
+WHERE repository_id=$1 AND resource='pull_requests'
+`
+
+func (q *Queries) MarkPullRequestFullScan(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, markPullRequestFullScan, repositoryID)
+	return err
+}
+
 const markRepositoryPrivate = `-- name: MarkRepositoryPrivate :exec
 UPDATE repositories SET is_private = true WHERE id = $1 AND is_demo = false
 `

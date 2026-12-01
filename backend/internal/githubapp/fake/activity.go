@@ -25,6 +25,9 @@ type PullRequestFixture struct {
 	ClosedAt  *time.Time `json:"closed_at"`
 	MergedAt  *time.Time `json:"merged_at"`
 	User      IssueActor `json:"user"`
+	// ListedAt, when set, is where sort=updated places the pull request instead of UpdatedAt: GitHub's listing is
+	// not always ordered by the updated_at it returns.
+	ListedAt time.Time `json:"-"`
 }
 type ReviewFixture struct {
 	ID          int64      `json:"id"`
@@ -138,7 +141,12 @@ func (s *Server) repoActivity(w http.ResponseWriter, r *http.Request, login stri
 			return
 		}
 		// Like GitHub, /pulls has no since filter and defaults sort=updated to ascending.
-		items, ok := listOrder(r.URL.Query(), s.pulls[id], "asc", func(p PullRequestFixture) (time.Time, int64) { return p.UpdatedAt, p.ID })
+		items, ok := listOrder(r.URL.Query(), s.pulls[id], "asc", func(p PullRequestFixture) (time.Time, int64) {
+			if !p.ListedAt.IsZero() {
+				return p.ListedAt, p.ID
+			}
+			return p.UpdatedAt, p.ID
+		})
 		if !ok {
 			http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
 			return

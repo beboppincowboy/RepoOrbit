@@ -145,6 +145,7 @@ type ActivityResource struct {
 	LastSuccessAt   pgtype.Timestamptz
 	LastErrorCode   pgtype.Text
 	RescanRequested bool
+	FullScanAt      pgtype.Timestamptz
 }
 
 type ActivityReview struct {
