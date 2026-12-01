@@ -151,8 +151,20 @@ func TestPullRequestCatchupToleratesMisorderedListing(t *testing.T) {
 	// 220 sits past a wholly older page: the catch-up stops short of it until the full scan is due.
 	pulls[9].UpdatedAt, pulls[149].UpdatedAt = old, old
 	change(220, time.Now().UTC().Truncate(time.Second))
+	fullScanAt := func() (at time.Time) {
+		t.Helper()
+		if err := e.pool.QueryRow(ctx, `SELECT full_scan_at FROM activity_resources WHERE repository_id=$1 AND resource='pull_requests'`, id).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	lastFull := fullScanAt()
 	catchUp(1)
 	changed(10, 150)
+	// An early-stopped scan must not count as a full one, or frequent catch-ups would keep the full scan from coming due.
+	if got := fullScanAt(); !got.Equal(lastFull) {
+		t.Fatalf("early-stopped scan moved full_scan_at from %v to %v", lastFull, got)
+	}
 	if _, err := e.pool.Exec(ctx, `UPDATE activity_resources SET full_scan_at=now()-interval '25 hours' WHERE repository_id=$1 AND resource='pull_requests'`, id); err != nil {
 		t.Fatal(err)
 	}
