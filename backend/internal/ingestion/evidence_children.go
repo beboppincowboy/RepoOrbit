@@ -30,10 +30,7 @@ func (d *Deps) syncChild(ctx context.Context, job jobs.Job, fence jobs.ClaimFenc
 		if !ok {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_children SET last_error_code=$4 WHERE repository_id=$1 AND resource=$2 AND parent_id=$3`, repoID, resource, parentID, code)
-			return err
-		})
+		recordFailureCode(ctx, fence, `UPDATE activity_children SET last_error_code=$4 WHERE repository_id=$1 AND resource=$2 AND parent_id=$3`, repoID, resource, parentID, code)
 	}()
 	var number, generation int64
 	var cursor string

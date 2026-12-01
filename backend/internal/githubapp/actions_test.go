@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestActionsPagesAndPermissions(t *testing.T) {
@@ -84,5 +86,24 @@ func TestIssueTimelineUsesOnlySameRepositoryPullRequests(t *testing.T) {
 	links, err := New("", "", "", server.URL, "").FetchIssueTimelinePRLinks(context.Background(), "token", "a/b", 2)
 	if err != nil || len(links) != 1 || links[0].Number != 7 {
 		t.Fatalf("links=%+v err=%v", links, err)
+	}
+}
+
+func TestSecondaryRateLimitIsNotPermissionDenied(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "42")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. secret-marker"}`))
+	}))
+	defer server.Close()
+	_, _, err := New("", "", "", server.URL, "").FetchWorkflowRuns(context.Background(), "token", "a/b", "")
+	var api *APIError
+	if !errors.As(err, &api) || !api.RateLimited() || errors.Is(err, ErrPermissionDenied) || strings.Contains(err.Error(), "secret-marker") {
+		t.Fatalf("error=%v", err)
+	}
+	// With quota left, the primary window's reset says nothing about a secondary limit.
+	if wait := time.Until(api.RetryAt); wait > 2*time.Minute {
+		t.Fatalf("retry in %v, want about one minute", wait)
 	}
 }

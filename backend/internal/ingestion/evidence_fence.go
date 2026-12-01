@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,8 +13,20 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
+	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
+
+// recordFailureCode commits a handler's last_error_code under its claim. A lost write only leaves that status stale,
+// so it is logged rather than returned.
+func recordFailureCode(ctx context.Context, fence jobs.ClaimFence, query string, args ...any) {
+	if err := fence.Commit(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, query, args...)
+		return err
+	}); err != nil {
+		slog.Error("ingestion: record activity failure", "error_class", platform.ErrorClass(err))
+	}
+}
 
 // withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing.
 func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (any, error), commit func(pgx.Tx, any) error) error {
@@ -108,7 +121,8 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if d.InstallationCredentials != nil && installation != 0 {
 			kind, credentialID = "installation", installation
 		}
-		data, err := fetch(githubapp.WithCredentialContext(ctx, kind, credentialID), fetchToken, before.Repo)
+		fetchCtx := context.WithValue(ctx, childCredentialKey{}, childCredential{kind: kind, id: credentialID})
+		data, err := fetch(githubapp.WithCredentialContext(fetchCtx, kind, credentialID), fetchToken, before.Repo)
 		if err != nil && fetchToken != token {
 			var api *githubapp.APIError
 			if errors.As(err, &api) && api.Unauthorized() {
@@ -135,7 +149,9 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 				continue
 			}
 			if errors.As(err, &api) && api.Unauthorized() {
-				_ = d.Tokens.Revoke(ctx, uid)
+				if err := d.Tokens.Revoke(ctx, uid); err != nil {
+					slog.Error("ingestion: revoke failed", "error_class", platform.ErrorClass(err))
+				}
 				continue
 			}
 			return errors.New("activity fetch failed")

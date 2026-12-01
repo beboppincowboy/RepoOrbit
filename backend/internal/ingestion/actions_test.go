@@ -30,7 +30,7 @@ func TestDeliveryPagingStopsAtBoundary(t *testing.T) {
 	boundary := time.Now()
 	for _, stage := range []string{"runs", "deployments"} {
 		for created, want := range map[time.Time]string{boundary.Add(time.Hour): "page=2", boundary.Add(-time.Hour): ""} {
-			p, err := fetchDeliveryPage(context.Background(), pagedDelivery{created: created}, "", "a/b", stage, "", boundary)
+			p, err := fetchDeliveryPage(context.Background(), NewChildPool(2, 8), pagedDelivery{created: created}, "", "a/b", stage, "", boundary)
 			if err != nil || p.next != want {
 				t.Fatalf("%s created=%v next=%q want %q err=%v", stage, created, p.next, want, err)
 			}

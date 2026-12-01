@@ -8,18 +8,21 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
 // Config is loaded once at startup by LoadConfig. Demo is true when no GitHub credentials are set.
 // Each field names its environment variable.
 type Config struct {
-	DatabaseURL  string // DATABASE_URL, required
-	ListenAddr   string // API_ADDR, default ":8080"
-	MetricsAddr  string // METRICS_ADDR, empty disables the internal listener
-	Demo         bool
-	ClientID     string // GITHUB_CLIENT_ID; with ClientSecret, both or neither
-	ClientSecret string // GITHUB_CLIENT_SECRET
+	ChildPerCredential int    // CHILD_FETCH_PER_CREDENTIAL, default 2
+	ChildGlobal        int    // CHILD_FETCH_GLOBAL, default 8
+	DatabaseURL        string // DATABASE_URL, required
+	ListenAddr         string // API_ADDR, default ":8080"
+	MetricsAddr        string // METRICS_ADDR, empty disables the internal listener
+	Demo               bool
+	ClientID           string // GITHUB_CLIENT_ID; with ClientSecret, both or neither
+	ClientSecret       string // GITHUB_CLIENT_SECRET
 	// GitHubURL and GitHubAPIURL are configurable so tests and local development can use a fake GitHub.
 	GitHubURL    string // GITHUB_URL, default https://github.com
 	GitHubAPIURL string // GITHUB_API_URL, default https://api.github.com
@@ -47,6 +50,19 @@ func LoadConfig() (Config, error) {
 		GitHubAPIURL: envOr("GITHUB_API_URL", "https://api.github.com"),
 		AppURL:       strings.TrimRight(envOr("APP_URL", "http://localhost:3000"), "/"),
 		AppSlug:      os.Getenv("GITHUB_APP_SLUG"),
+	}
+	for _, setting := range []struct {
+		name, fallback string
+		target         *int
+	}{
+		{"CHILD_FETCH_PER_CREDENTIAL", "2", &cfg.ChildPerCredential},
+		{"CHILD_FETCH_GLOBAL", "8", &cfg.ChildGlobal},
+	} {
+		n, err := strconv.Atoi(envOr(setting.name, setting.fallback))
+		if err != nil || n <= 0 {
+			return Config{}, fmt.Errorf("%s must be a positive integer", setting.name)
+		}
+		*setting.target = n
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")

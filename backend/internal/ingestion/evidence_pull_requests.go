@@ -3,6 +3,7 @@ package ingestion
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"time"
 
@@ -18,6 +19,9 @@ type pullRequestFetcher interface {
 }
 
 const CodePullRequestsDisabled = "pull_requests_disabled"
+
+// pullFullScanAge bounds how long a pull request an early-stopped scan passed over stays stale.
+const pullFullScanAge = 24 * time.Hour
 
 func pullRequestsDisabled(repo githubapp.Repo) bool {
 	return repo.HasPullRequests != nil && !*repo.HasPullRequests
@@ -40,15 +44,13 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if !ok {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, code)
-			return err
-		})
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, code)
 	}()
 	var phase, cursor string
 	var generation int64
 	var boundary time.Time
-	err = d.Pool.QueryRow(ctx, `SELECT phase,cursor,generation,boundary FROM activity_resources WHERE repository_id=$1 AND resource='pull_requests'`, repoID).Scan(&phase, &cursor, &generation, &boundary)
+	var watermark, fullScanAt pgtype.Timestamptz
+	err = d.Pool.QueryRow(ctx, `SELECT phase,cursor,generation,boundary,watermark,full_scan_at FROM activity_resources WHERE repository_id=$1 AND resource='pull_requests'`, repoID).Scan(&phase, &cursor, &generation, &boundary, &watermark, &fullScanAt)
 	if errors.Is(err, pgx.ErrNoRows) || phase == "current" {
 		return nil
 	}
@@ -60,12 +62,18 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		return jobs.Permanent(errors.New("pull request fetch unavailable"))
 	}
 	started := d.Clock.Now()
+	// A scan normally lists newest changes first so it can stop early. Without a watermark, or when the last full scan
+	// is pullFullScanAge old, it reads full history in GitHub's default order.
+	request := cursor
+	if request == "" && watermark.Valid && fullScanAt.Valid && started.Sub(fullScanAt.Time) < pullFullScanAge {
+		request = "state=all&sort=updated&direction=desc&per_page=100"
+	}
 	skipped := false
 	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
 		if pullRequestsDisabled(repo) {
 			return pullRequestPage{disabled: true}, nil
 		}
-		items, next, err := fetcher.FetchPullRequestsCursor(ctx, token, repo.FullName, cursor)
+		items, next, err := fetcher.FetchPullRequestsCursor(ctx, token, repo.FullName, request)
 		return pullRequestPage{items: items, next: next}, err
 	}, func(tx pgx.Tx, data any) error {
 		checkpoint, err := db.New(tx).LockPullRequestScan(ctx, repoID)
@@ -105,6 +113,14 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 				return err
 			}
 		}
+		// The watermark only moves when a scan finishes, so the cutoff holds across a scan's pages and retries. GitHub
+		// does not list strictly by updated_at, so only a page with nothing new ends the scan.
+		if checkpoint.Watermark.Valid && len(page.items) > 0 && newestUpdatedFirst(page.next) {
+			cutoff := checkpoint.Watermark.Time.Add(-5 * time.Minute)
+			if !slices.ContainsFunc(page.items, func(p githubapp.PullRequest) bool { return !p.UpdatedAt.Before(cutoff) }) {
+				page.next = ""
+			}
+		}
 		_, err = tx.Exec(ctx, `UPDATE activity_resources SET scan_started_at=COALESCE(scan_started_at,$2),current_scan=ARRAY(SELECT DISTINCT x FROM unnest(current_scan || $3::bigint[]) AS x ORDER BY x),last_error_code=NULL WHERE repository_id=$1 AND resource='pull_requests'`, repoID, started, ids)
 		if err != nil {
 			return err
@@ -117,11 +133,35 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "pull_requests"})
 			return err
 		}
-		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "pull_requests", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
+		// Once a repository has a watermark, a scan settles in one pass: items added or moved to the top mid-scan only
+		// repeat others, and a later scan lists them (the full scan at the latest). Backfill still confirms.
+		settled := cursor == "" || checkpoint.Watermark.Valid
+		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{SinglePage: settled, RepositoryID: repoID, Resource: "pull_requests"})
+		if err != nil {
+			return err
+		}
+		if stable {
+			if !newestUpdatedFirst(request) {
+				if err = db.New(tx).MarkPullRequestFullScan(ctx, repoID); err != nil {
+					return err
+				}
+			}
+			if err = reopenStaleReviewChildren(ctx, tx, repoID, started); err != nil {
+				return err
+			}
+		}
+		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "pull_requests", SinglePage: settled, FinishedAt: pgtype.Timestamptz{Time: d.Clock.Now(), Valid: true}})
 		return err
 	})
 	if err != nil || skipped {
 		return err
 	}
 	return &jobs.Defer{RetryAt: d.Clock.Now(), Reason: "continue"}
+}
+
+// newestUpdatedFirst reports whether a page query asks for the order early stopping depends on. A scan in GitHub's
+// default order reads to its end.
+func newestUpdatedFirst(query string) bool {
+	q, err := url.ParseQuery(query)
+	return err == nil && q.Get("sort") == "updated" && q.Get("direction") == "desc"
 }

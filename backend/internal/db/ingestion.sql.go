@@ -143,7 +143,7 @@ func (q *Queries) HasReviewChild(ctx context.Context, arg HasReviewChildParams) 
 	return exists, err
 }
 
-const isDeliveryScanStable = `-- name: IsDeliveryScanStable :one
+const isActivityScanStable = `-- name: IsActivityScanStable :one
 SELECT COALESCE($1::boolean OR previous_scan=current_scan
  OR ($2::boolean AND NOT EXISTS (
    SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
@@ -151,15 +151,15 @@ SELECT COALESCE($1::boolean OR previous_scan=current_scan
 WHERE activity_resources.repository_id=$3 AND resource=$4
 `
 
-type IsDeliveryScanStableParams struct {
+type IsActivityScanStableParams struct {
 	SinglePage   bool
 	Workflows    bool
 	RepositoryID int64
 	Resource     string
 }
 
-func (q *Queries) IsDeliveryScanStable(ctx context.Context, arg IsDeliveryScanStableParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isDeliveryScanStable,
+func (q *Queries) IsActivityScanStable(ctx context.Context, arg IsActivityScanStableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isActivityScanStable,
 		arg.SinglePage,
 		arg.Workflows,
 		arg.RepositoryID,
@@ -189,6 +189,42 @@ func (q *Queries) ListEligibleSelectors(ctx context.Context, repositoryID int64)
 			return nil, err
 		}
 		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaleReviewChildren = `-- name: ListStaleReviewChildren :many
+SELECT parent_id,parent_number FROM activity_children
+WHERE repository_id=$1 AND resource='reviews' AND complete AND watermark < $2::timestamptz
+ORDER BY parent_id
+`
+
+type ListStaleReviewChildrenParams struct {
+	RepositoryID int64
+	RescanBefore pgtype.Timestamptz
+}
+
+type ListStaleReviewChildrenRow struct {
+	ParentID     int64
+	ParentNumber int64
+}
+
+func (q *Queries) ListStaleReviewChildren(ctx context.Context, arg ListStaleReviewChildrenParams) ([]ListStaleReviewChildrenRow, error) {
+	rows, err := q.db.Query(ctx, listStaleReviewChildren, arg.RepositoryID, arg.RescanBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaleReviewChildrenRow
+	for rows.Next() {
+		var i ListStaleReviewChildrenRow
+		if err := rows.Scan(&i.ParentID, &i.ParentNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -249,7 +285,7 @@ func (q *Queries) LockEligibleSelection(ctx context.Context, arg LockEligibleSel
 }
 
 const lockPullRequestScan = `-- name: LockPullRequestScan :one
-SELECT phase,cursor,generation,previous_scan FROM activity_resources
+SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE
 `
 
@@ -258,6 +294,7 @@ type LockPullRequestScanRow struct {
 	Cursor       string
 	Generation   int64
 	PreviousScan []int64
+	Watermark    pgtype.Timestamptz
 }
 
 func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (LockPullRequestScanRow, error) {
@@ -268,8 +305,19 @@ func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (
 		&i.Cursor,
 		&i.Generation,
 		&i.PreviousScan,
+		&i.Watermark,
 	)
 	return i, err
+}
+
+const markPullRequestFullScan = `-- name: MarkPullRequestFullScan :exec
+UPDATE activity_resources SET full_scan_at=scan_started_at
+WHERE repository_id=$1 AND resource='pull_requests'
+`
+
+func (q *Queries) MarkPullRequestFullScan(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, markPullRequestFullScan, repositoryID)
+	return err
 }
 
 const markRepositoryPrivate = `-- name: MarkRepositoryPrivate :exec
