@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -35,7 +34,7 @@ func main() {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return
 		}
-		slog.Error("api stopped", "error_class", platform.ErrorClass(err))
+		slog.Error("api stopped", "stage", platform.ErrorStage(err), "error_class", platform.ErrorClass(err))
 		os.Exit(1)
 	}
 }
@@ -43,19 +42,21 @@ func main() {
 func run(ctx context.Context) error {
 	cfg, err := platform.LoadConfig()
 	if err != nil {
-		return err
+		// LoadConfig errors are fixed text naming the bad variable, so they are safe to log.
+		slog.Error("invalid configuration", "detail", err.Error())
+		return platform.Startup("config", err)
 	}
 	if err = platform.Migrate(ctx, cfg.DatabaseURL); err != nil {
-		return fmt.Errorf("database migration failed: %w", err)
+		return platform.Startup("migrate", err)
 	}
 	if cfg.Demo {
 		if err = platform.SeedDemo(ctx, cfg.DatabaseURL); err != nil {
-			return fmt.Errorf("demo seed failed: %w", err)
+			return platform.Startup("seed", err)
 		}
 	}
 	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return fmt.Errorf("database unavailable: %w", err)
+		return platform.Startup("open_db", err)
 	}
 	defer pool.Close()
 	queries := db.New(pool)
