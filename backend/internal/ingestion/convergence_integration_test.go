@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -249,4 +250,67 @@ func TestNextActivityPollRepairsWorkflowShiftDuringFirstBackfill(t *testing.T) {
 			t.Fatalf("repaired listing at %d has workflow %d, want %d", i, id, workflows[i+1].ID)
 		}
 	}
+}
+
+func TestIssueEventCatchupStopsAtOverlapAndRepairsShift(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "events", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	step := func() error { return e.deps.SyncIssueEvents(ctx, job, e.fence()) }
+	now := time.Now().UTC()
+	issue := &fake.EventIssueFixture{ID: 42, Number: 4}
+	old := make([]fake.IssueEventFixture, 300)
+	for i := range old {
+		old[i] = fake.IssueEventFixture{ID: int64(i + 1), URL: "url", Issue: issue, Event: "renamed", CreatedAt: now.Add(-100 * 24 * time.Hour)}
+	}
+	const path = "/repos/alice/events/issues/events"
+	checkOnePage := func(events []fake.IssueEventFixture) {
+		t.Helper()
+		e.gh.SetIssueEvents(id, events...)
+		before := e.gh.Hits(path)
+		drain(t, step)
+		if got := e.gh.Hits(path) - before; got != 1 {
+			t.Fatalf("took %d requests, want 1", got)
+		}
+	}
+	checkOnePage(old) // Backfill stops at the fixed 90-day boundary.
+	for i := range old {
+		old[i].CreatedAt = now.Add(-time.Hour)
+	}
+
+	// GitHub returns 100 events per page. IDs deliberately run opposite to timestamps.
+	recent := make([]fake.IssueEventFixture, 101)
+	for i := range recent {
+		recent[i] = fake.IssueEventFixture{ID: int64(500 - i), URL: "url", Event: "closed", CreatedAt: now.Add(time.Duration(i-101) * time.Second), Issue: issue}
+	}
+	signalActivity(t, e, id, false)
+	checkOnePage(slices.Concat(old, recent[1:2]))
+
+	e.gh.SetIssueEvents(id, slices.Concat(old, recent)...)
+	signalActivity(t, e, id, false)
+	if _, ok := step().(*jobs.Defer); !ok {
+		t.Fatal("expected page two")
+	}
+	// Removing the newest event moves ID 500 from page two onto the already-read page.
+	e.gh.SetIssueEvents(id, slices.Concat(old, recent[:100])...)
+	if _, ok := step().(*jobs.Defer); !ok {
+		t.Fatal("expected confirmation")
+	}
+	// Inspect fixture IDs directly because the production reads do not expose intermediate scan state.
+	checkEvents := func(want int) {
+		t.Helper()
+		var got int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM activity_issue_events WHERE repository_id=$1 AND source_id IN (500,600)`, id).Scan(&got); err != nil || got != want {
+			t.Fatalf("shifted and new events=%d, want %d, err=%v", got, want, err)
+		}
+	}
+	checkEvents(0)
+	recent[100].ID = 600
+	e.gh.SetIssueEvents(id, slices.Concat(old, recent)...)
+	drain(t, step)
+	checkEvents(2)
 }
