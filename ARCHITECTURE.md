@@ -8,7 +8,7 @@ RepoOrbit is a modular monolith: one Go module, two Go processes that share one 
 |---|---|---|
 | web | `apps/web` (`server.mjs`) | Serves the built React SPA on port 3000 and proxies API calls to `API_ORIGIN`. Holds no state. |
 | api | `backend/cmd/api` | HTTP API on port 8080: GitHub sign-in (`/auth`), REST (`/api`), GraphQL (`/graphql`), GitHub webhooks (`/webhooks/github`) and health (`/live`, `/ready`). Runs database migrations and, in Demo mode, the demo seed at startup. |
-| worker | `backend/cmd/worker` | Runs the PostgreSQL job queue: GitHub ingestion, the periodic scheduler and startup reconcile. Serves health on port 8081 only. Idle in Demo mode. |
+| worker | `backend/cmd/worker` | Runs the PostgreSQL job queue: GitHub ingestion, the periodic scheduler and startup reconcile. Serves health and metrics internally on port 8081. Idle in Demo mode. |
 | db | `postgres:17.5-alpine` | The only datastore. Holds application data and the job queue, so a job is enqueued in the same transaction as the change that needs it. |
 
 ## Module map
@@ -24,25 +24,41 @@ cd backend && go list -f '{{.ImportPath}}: {{join .Imports " "}}' ./...
 | `cmd/api` | `graphql`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/ingestion`, `internal/issues`, `internal/jobs`, `internal/platform`, `internal/repositories` |
 | `cmd/worker` | `internal/auth`, `internal/db`, `internal/githubapp`, `internal/ingestion`, `internal/jobs`, `internal/platform`, `internal/repositories` |
 | `cmd/fakegithub` | `internal/githubapp/fake` |
-| `graphql` | `graphql/model`, `internal/analytics`, `internal/auth`, `internal/board`, `internal/db`, `internal/ingestion`, `internal/jobs`, `internal/readguard`, `internal/repositories` |
+| `graphql` | `graphql/model`, `internal/analytics`, `internal/auth`, `internal/board`, `internal/db`, `internal/ingestion`, `internal/jobs`, `internal/platform`, `internal/readguard`, `internal/repositories` |
 | `graphql/model` | `internal/analytics` |
 | `internal/board` | `internal/db` |
 | `internal/readguard` | `internal/accessfence`, `internal/db`, `internal/repositories` |
-| `internal/issues` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/ingestion`, `internal/issues/application`, `internal/issues/domain`, `internal/repositories` |
+| `internal/issues` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/ingestion`, `internal/issues/application`, `internal/issues/domain`, `internal/platform`, `internal/repositories` |
 | `internal/issues/application` | `internal/issues/domain` |
 | `internal/issues/domain` | none (stdlib only) |
 | `internal/archtest` | none (test-only boundary check) |
-| `internal/ingestion` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/jobs`, `internal/repositories` |
-| `internal/repositories` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp` |
-| `internal/auth` | `internal/accessfence`, `internal/db`, `internal/githubapp` |
+| `internal/ingestion` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/jobs`, `internal/platform`, `internal/repositories` |
+| `internal/repositories` | `internal/accessfence`, `internal/auth`, `internal/db`, `internal/githubapp`, `internal/platform` |
+| `internal/auth` | `internal/accessfence`, `internal/db`, `internal/githubapp`, `internal/platform` |
 | `internal/accessfence` | `internal/db` |
 | `internal/analytics` | `internal/db` |
-| `internal/jobs` | `internal/db` |
+| `internal/jobs` | `internal/db`, `internal/platform` |
 | `internal/testutil` | `internal/platform` |
 | `internal/db` | none (sqlc output) |
-| `internal/githubapp` | none |
+| `internal/githubapp` | `internal/platform` |
 | `internal/githubapp/fake` | `internal/githubapp` |
 | `internal/platform` | none |
+
+[The Go boundary test](backend/internal/archtest/boundaries_test.go) checks direct imports in production files. Issue domain rules use only the standard library. The application layer cannot import HTTP, GraphQL, gqlgen, GitHub adapters, db, pgx, access fences, ingestion or repositories. This lets tests exercise commands through fake ports. Board and readguard exclude HTTP, GraphQL and gqlgen so resolvers handle transport details.
+
+## Frontend dependencies
+
+[ESLint](apps/web/eslint.config.mjs) enforces these directions under `apps/web/src`. Every feature can use `shared`. Shared code cannot import features. Both layers exclude routes, top-level components and the retired `lib` path. Routes compose the features.
+
+| Feature | Other features it may import |
+|---|---|
+| issues | None |
+| auth | issues |
+| repositories | auth, issues |
+| board | repositories, issues |
+| analytics | repositories, issues |
+
+Use static imports and the `@/` alias across folders. Parent-relative paths, bare `src/` paths and dynamic project imports could bypass these checks.
 
 ## Composition roots
 
@@ -51,7 +67,7 @@ Both binaries build their services by hand in `main.go`: no dependency-injection
 **`backend/cmd/api`**
 
 - Runs `platform.Migrate` and, when `cfg.Demo` is set, `platform.SeedDemo` before opening the pool.
-- Demo mode wires only health, `/auth` and `/graphql`. The GitHub client, `/api` and `/webhooks/github` are not mounted.
+- Demo mode exposes health, `/auth` and `/graphql`. The GitHub client, `/api` and `/webhooks/github` are not mounted.
 - Otherwise it builds the GitHub client, `auth.Service` and `repositories.Service`, then connects repositories to ingestion through callbacks so neither package imports the other's write path:
   - `OnSelect` requests a metadata refresh and an activity sync in the selection's transaction.
   - `OnEligibilityChange` (also used as `auth.Service.OnSignIn`) schedules an eligibility recheck.
@@ -73,7 +89,7 @@ From #28. Every change follows these:
 2. Interfaces (ports) are defined by the package that consumes them. No generic repository, ORM, dependency-injection framework, reflection-based command bus, or shared `ports` package.
 3. Lightweight CQRS: explicit commands and queries. Existing SQL views and tables are the read models. Reads perform no business writes; the security bookkeeping that already happens on reads is allowed and documented.
 4. Keep the PostgreSQL job queue and its transactional enqueue. No outbox, Kafka, RabbitMQ, SQS or Redis.
-5. No schema migrations and no SQL rewrites. Additive read-only sqlc queries only where an issue says so.
+5. The #28 refactor excludes schema migrations and SQL rewrites. Later ingestion changes have separate migrations. Keep the database compatible with deployed API and worker versions during rollback. Additive read-only sqlc queries only where an issue says so.
 6. Bun 1.4.5 is pinned in `apps/web/package.json` (`packageManager`), the Docker images and CI. Playwright, ESLint and tsc also run on Bun (this replaces the original decision in #28 to keep them on Node 22).
 7. Production keeps a separate web process (`apps/web/server.mjs`, running on Bun). Go does not serve the SPA. `/webhooks/github`, `/live` and `/ready` stay reachable only on the API.
 8. Observability uses `log/slog` and the Prometheus Go client, served on internal listeners only.
@@ -92,7 +108,7 @@ The properties every change must keep are listed in the safety properties table 
 | `make check` | gofmt, `go vet`, generated-code drift check, web lint, typecheck and build | none |
 | `make test` | Go unit tests | none |
 | `make test-race` | Go unit tests with the race detector | none |
-| `docker compose up -d --build --wait` | Builds and starts db, api, worker and web | 54329 (db), 8080 (api), 3000 (web); worker health 8081 inside its container only |
+| `docker compose up -d --build --wait` | Builds and starts db, api, worker and web | 54329 (db), 8080 (api), 3000 (web); internal API metrics 8082 and worker health and metrics 8081 |
 | `make test-integration` | Go integration tests (`-tags=integration`) | Uses `DATABASE_URL`, default `postgres://repoorbit:repoorbit@localhost:54329/repoorbit?sslmode=disable` |
 | `(cd apps/web && bun run --bun playwright install --with-deps chromium)` | Installs the Playwright browser | none |
 | `make test-e2e` | Playwright suite against the compose web (`BASE_URL`, default `http://127.0.0.1:3000`). `demo.spec.ts` runs SQL through `docker compose exec db` | 3000 |
@@ -102,7 +118,11 @@ If 3000, 8080 or 54329 are taken, add an untracked `compose.override.yaml` that 
 
 ## Issue writes
 
-_To be written._
+`internal/issues/domain` validates drafts and determines step outcomes. The application commands coordinate create, update, recheck and status labels through [three ports](backend/internal/issues/application/ports.go). The outer `issues` package adapts access and credentials (`AccessChecker`), GitHub requests (`IssueGateway`) and PostgreSQL operations (`OperationStore`) to those interfaces. HTTP handlers translate results into status codes and the `RepoOrbit-Write-Disposition` header.
+
+An update checks access, expected state and assignability before reserving an operation. It marks the operation sent before issuing GitHub requests. Settlement reads GitHub back under the issue lock so a competing local projection cannot slip between confirmation and persistence. An inconclusive read can leave the outcome unknown. Recheck the operation before retrying a write.
+
+The expected-state check is a preflight read. GitHub offers no compare-and-swap for this sequence, so another writer can still change the issue between that read and the write. The local lock cannot prevent that race.
 
 ## Read side
 
@@ -147,8 +167,16 @@ Vite, Playwright, ESLint and tsc run on Bun through `bun run --bun`; without `--
 
 ## Observability
 
-_To be written._
+The API logs JSON request records with method, route, status class, duration and request ID. Worker records include job kind, attempt, duration in seconds and outcome. Use route patterns and bounded categories for metrics to keep individual identifiers out of labels.
+
+Scrape `/metrics` on the internal API listener (8082 in Compose) and worker listener (8081). Keep both private. The `repoorbit_` families cover HTTP counts and latency, job claims, outcomes, lease losses, deferrals and duration, GitHub requests, latency, rate limits and quota, issue writes and rechecks, and sync coverage, lag and pending children. See [local scrape commands](README.md#metrics).
 
 ## Rollback
 
-Revert the Bun-only tooling change, then the Bun runtime change (#20) and the package-manager change (#19), to return to npm and Node. `server.mjs` is no longer tested on Node, so restore the Node half of the parity spec first and run it. No data or schema is involved.
+For a single regression, roll back the affected phase on a branch and run its tests before redeploying.
+
+- **Observability (#26)**. Remove scrape targets when reverting the instrumentation and listener configuration.
+- **Frontend (#23–#25)**. Restore routes and editors first, then feature clients and shared modules with their lint rules. Rebuild the web image and rerun Playwright.
+- **Reads and ingestion (#21–#22)**. Restore callers with their original transaction, mapping and guard code. Run integration tests against an isolated database.
+- **Issue writes (#17–#18)**. Restore command handlers before removing domain rules. Preserve recorded operations and reconcile unknown writes before retrying. Run issue integration tests.
+- **Web tooling and runtime (#19–#20)**. Revert the Bun-only tooling change, then the Bun runtime change (#20) and the package-manager change (#19), to return to npm and Node. `server.mjs` is no longer tested on Node, so restore the Node half of the parity spec first and run it. No data or schema is involved.
