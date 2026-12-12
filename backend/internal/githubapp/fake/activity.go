@@ -86,7 +86,9 @@ func (s *Server) SetReleases(repoID int64, items ...ReleaseFixture) {
 func (s *Server) SetIssueEvents(repoID int64, items ...IssueEventFixture) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.issueEvents[repoID] = append([]IssueEventFixture(nil), items...)
+	events := slices.Clone(items)
+	slices.SortStableFunc(events, func(a, b IssueEventFixture) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	s.issueEvents[repoID] = events
 }
 
 func (s *Server) SetPullRequests(repoID int64, items ...PullRequestFixture) {

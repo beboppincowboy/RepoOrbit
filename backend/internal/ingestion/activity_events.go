@@ -97,6 +97,10 @@ func (d *Deps) syncEventResource(ctx context.Context, job jobs.Job, fence jobs.C
 			return nil, errors.New("event fetch unavailable")
 		}
 		items, next, err := f.FetchIssueEventsCursor(ctx, token, name, cursor)
+		// GitHub lists newest first. Keep timestamp ties across pages, including unsupported events.
+		if len(items) > 0 && items[len(items)-1].CreatedAt.Before(since) {
+			next = ""
+		}
 		return activityPage{items, next}, err
 	}, func(tx pgx.Tx, data any) error {
 		var storedPhase, storedCursor string
