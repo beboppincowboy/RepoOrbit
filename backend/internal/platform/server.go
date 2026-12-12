@@ -37,15 +37,15 @@ func Serve(ctx context.Context, runJobs func(context.Context) error, servers ...
 	} else {
 		<-ctx.Done()
 	}
+	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
 	for _, srv := range servers {
-		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		if e := srv.Shutdown(shutdown); e != nil {
 			slog.Error("HTTP shutdown failed", "error_class", ErrorClass(e))
 			if e := srv.Close(); e != nil {
 				slog.Error("HTTP close failed", "error_class", ErrorClass(e))
 			}
 		}
-		stop()
 	}
 	for range servers {
 		err = errors.Join(err, <-results)
