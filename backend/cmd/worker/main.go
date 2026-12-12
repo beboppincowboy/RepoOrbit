@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -38,27 +38,37 @@ func (s starRefresher) StoreStars(ctx context.Context, tx pgx.Tx, userID int64, 
 	return s.repos.StoreStars(ctx, tx, userID, repos)
 }
 
-func main() {
+func main() { start(":8081") }
+
+func start(addr string) {
 	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
-	cfg, err := platform.LoadConfig()
-	if err != nil {
-		log.Fatal(err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if err := run(ctx, addr); err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
+		slog.Error("worker stopped", "error_class", platform.ErrorClass(err))
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, addr string) error {
+	cfg, err := platform.LoadConfig()
+	if err != nil {
+		return err
+	}
 	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("database unavailable: %v", err)
+		return fmt.Errorf("database unavailable: %w", err)
 	}
 	defer pool.Close()
 	registry := prometheus.NewRegistry()
 	workerMetrics := jobs.NewMetrics(registry, pool)
 	ingestion.RegisterSyncMetrics(registry, pool)
 	// Demo mode performs no remote ingestion: the worker stays healthy and idle.
-	done := make(chan struct{})
-	if cfg.Demo {
-		close(done)
-	} else {
+	var runJobs func(context.Context) error
+	if !cfg.Demo {
 		queries := db.New(pool)
 		gh := githubapp.New(cfg.ClientID, cfg.ClientSecret, cfg.GitHubURL, cfg.GitHubAPIURL, cfg.AppURL+"/auth/github/callback")
 		gh.HTTP.Transport = githubapp.NewTelemetry(registry, gh.HTTP.Transport)
@@ -70,34 +80,27 @@ func main() {
 		clock := jobs.SystemClock{}
 		worker := &jobs.Worker{Pool: pool, Clock: clock, Metrics: workerMetrics}
 		(&ingestion.Deps{ChildPool: ingestion.NewChildPool(cfg.ChildPerCredential, cfg.ChildGlobal), Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey)}).Register(worker)
-		ingestion.StartScheduler(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
-		// Selections made before durable scheduling existed get work too; the queue coalesces repeats.
-		if n, err := ingestion.ReconcileSelections(ctx, pool, clock.Now()); err != nil {
-			slog.Error("startup reconcile failed", "error_class", platform.ErrorClass(err))
-		} else {
-			slog.Info("startup reconcile scheduled repositories", "count", n)
+		runJobs = func(ctx context.Context) error {
+			return runScheduled(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
 		}
-		go func() {
-			defer close(done)
-			if err := worker.Run(ctx); err != nil {
-				slog.Error("worker stopped", "error_class", platform.ErrorClass(err))
-				stop()
-			}
-		}()
 	}
 	internal := http.NewServeMux()
 	internal.Handle("/metrics", jobs.MetricsHandler(registry))
 	internal.Handle("/", platform.Health(pool))
-	srv := &http.Server{Addr: ":8081", Handler: internal, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Print(err)
-			stop()
-		}
-	}()
-	<-ctx.Done()
-	<-done // in-flight jobs finish or are released (30s grace) before exit
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdown)
+	return platform.Serve(ctx, runJobs, platform.NewServer(addr, internal))
+}
+
+func runScheduled(ctx context.Context, deps ingestion.SchedulerDeps) error {
+	ctx, cancel := context.WithCancel(ctx)
+	done := ingestion.StartScheduler(ctx, deps)
+	// Selections made before durable scheduling existed get work too; the queue coalesces repeats.
+	if n, err := ingestion.ReconcileSelections(ctx, deps.Pool, deps.Clock.Now()); err != nil {
+		slog.Error("startup reconcile failed", "error_class", platform.ErrorClass(err))
+	} else {
+		slog.Info("startup reconcile scheduled repositories", "count", n)
+	}
+	err := deps.Worker.Run(ctx)
+	cancel()
+	<-done
+	return err
 }

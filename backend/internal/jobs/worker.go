@@ -85,6 +85,9 @@ func (w *Worker) claim(ctx context.Context) (Job, bool, error) {
 func (w *Worker) heartbeat(ctx context.Context, j Job) bool {
 	now := w.now()
 	n, err := db.New(w.Pool).HeartbeatJob(ctx, db.HeartbeatJobParams{ID: j.ID, Generation: j.Generation, LeaseUntil: ts(now.Add(w.lease())), Now: ts(now)})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("job renewal failed", "kind", metricKind(j.Kind), "error_class", platform.ErrorClass(err))
+	}
 	return err == nil && n == 1
 }
 
@@ -129,9 +132,14 @@ func (w *Worker) runOnce(ctx context.Context) (bool, error) {
 // generation and lease, so a worker that lost its claim changes nothing. hard is cancelled to force shutdown.
 func (w *Worker) execute(hard context.Context, j Job) {
 	started := w.now()
-	jctx, cancel := context.WithCancelCause(platform.WithJobKind(hard, metricKind(j.Kind)))
+	withTimeout := w.withTimeout
+	if withTimeout == nil {
+		withTimeout = context.WithTimeoutCause
+	}
+	deadline, expire := withTimeout(platform.WithJobKind(hard, metricKind(j.Kind)), w.maxExecution(), errTimeout)
+	defer expire()
+	jctx, cancel := context.WithCancelCause(deadline)
 	defer cancel(nil)
-	stop := make(chan struct{})
 	var hb sync.WaitGroup
 	hb.Add(1)
 	go func() {
@@ -140,22 +148,24 @@ func (w *Worker) execute(hard context.Context, j Job) {
 		defer t.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-jctx.Done():
 				return
 			case <-t.C:
-				if !w.heartbeat(jctx, j) {
-					cancel(ErrLostClaim)
-					return
-				}
-				if w.now().Sub(started) >= w.maxExecution() {
-					cancel(errTimeout)
+				renewal, end := context.WithTimeout(jctx, min(10*time.Second, w.lease()))
+				ok := w.heartbeat(renewal, j)
+				end()
+				if !ok {
+					if jctx.Err() == nil {
+						slog.Warn("job claim not renewed", "kind", metricKind(j.Kind))
+						cancel(ErrLostClaim)
+					}
 					return
 				}
 			}
 		}
 	}()
 	err := w.call(jctx, j)
-	close(stop)
+	cancel(nil) // Interrupt any in-flight renewal before joining it.
 	hb.Wait()
 
 	fctx, fcancel := context.WithTimeout(context.WithoutCancel(hard), 10*time.Second)
@@ -214,11 +224,24 @@ func (w *Worker) call(ctx context.Context, j Job) (err error) {
 }
 
 func reason(err error) string {
-	s := err.Error()
-	if len(s) > 200 {
-		s = s[:200]
+	var d *Defer
+	var p *Pause
+	switch {
+	case errors.Is(err, errTimeout):
+		return "timeout"
+	case errors.As(err, &d):
+		return deferReason(d.Reason)
+	case errors.As(err, &p):
+		switch p.Reason {
+		case "no_credential", "no credential", "no usable credential":
+			return "no_credential"
+		case "not_found":
+			return "not_found"
+		}
+		return "other"
+	default:
+		return platform.ErrorClass(err)
 	}
-	return s
 }
 
 // finish records the transition for an ended attempt and returns the outcome it recorded, so logs and metrics match it.
@@ -287,7 +310,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	poll := time.NewTicker(orDefault(w.Poll, time.Second))
 	defer poll.Stop()
 	for ctx.Err() == nil {
-		for w.startOne(ctx, hard, slots, finished, &wg) {
+		for ctx.Err() == nil && w.startOne(ctx, hard, slots, finished, &wg) {
 		}
 		select {
 		case <-ctx.Done():
@@ -319,7 +342,16 @@ func (w *Worker) startOne(ctx, hard context.Context, slots, finished chan struct
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		w.execute(hard, j)
+		if ctx.Err() != nil {
+			// Cancellation raced a successful claim. Release it without invoking the handler.
+			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if _, err := w.finish(release, j, ctx.Err(), nil, ctx.Err()); err != nil {
+				slog.Error("job release failed", "error_class", platform.ErrorClass(err))
+			}
+		} else {
+			w.execute(hard, j)
+		}
 		<-slots
 		select {
 		case finished <- struct{}{}:

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,7 +112,16 @@ func AccessLog(observe func(method, route, status string, duration time.Duration
 					status = "5xx" // the handler panicked before writing
 				}
 				duration := time.Since(started)
-				slog.Info("http request", "method", method, "route", route, "status_class", status, "duration", duration, "request_id", middleware.GetReqID(r.Context()))
+				fields := []any{"method", method, "route", route, "status_class", status, "duration", duration, "request_id", middleware.GetReqID(r.Context())}
+				if status == "5xx" {
+					class := "http_" + strconv.Itoa(wrapped.Status())
+					if !completed {
+						class = "handler_panic"
+					}
+					slog.Error("http request", append(fields, "error_class", class)...)
+				} else {
+					slog.Info("http request", fields...)
+				}
 				if observe != nil {
 					observe(method, route, status, duration)
 				}
@@ -166,6 +176,10 @@ func ErrorClass(err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "cancelled"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "listen" {
+		return "listener_error"
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) {

@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"log"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,23 +29,33 @@ import (
 
 func main() {
 	slog.SetDefault(platform.NewJSONLogger(os.Stdout))
-	cfg, err := platform.LoadConfig()
-	if err != nil {
-		log.Fatal(err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if err := run(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			return
+		}
+		slog.Error("api stopped", "error_class", platform.ErrorClass(err))
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	cfg, err := platform.LoadConfig()
+	if err != nil {
+		return err
+	}
 	if err = platform.Migrate(ctx, cfg.DatabaseURL); err != nil {
-		log.Fatalf("database migration failed: %v", err)
+		return fmt.Errorf("database migration failed: %w", err)
 	}
 	if cfg.Demo {
 		if err = platform.SeedDemo(ctx, cfg.DatabaseURL); err != nil {
-			log.Fatalf("demo seed failed: %v", err)
+			return fmt.Errorf("demo seed failed: %w", err)
 		}
 	}
 	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("database unavailable: %v", err)
+		return fmt.Errorf("database unavailable: %w", err)
 	}
 	defer pool.Close()
 	queries := db.New(pool)
@@ -96,30 +107,11 @@ func main() {
 		router.Handle("/webhooks/github", webhooks)
 	}
 	router.Handle("/graphql", authHandler.Protect(graph.Server(resolver)))
-	srv := &http.Server{Addr: cfg.ListenAddr, Handler: router, ReadHeaderTimeout: 5 * time.Second}
-	var metricsServer *http.Server
+	servers := []*http.Server{platform.NewServer(cfg.ListenAddr, router)}
 	if cfg.MetricsAddr != "" {
 		metricsMux := http.NewServeMux()
 		metricsMux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-		metricsServer = &http.Server{Addr: cfg.MetricsAddr, Handler: metricsMux, ReadHeaderTimeout: 5 * time.Second}
-		go func() {
-			if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				slog.Error("metrics listener stopped", "error_class", "listener_error", "addr", cfg.MetricsAddr)
-				stop()
-			}
-		}()
+		servers = append(servers, platform.NewServer(cfg.MetricsAddr, metricsMux))
 	}
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Print(err)
-			stop()
-		}
-	}()
-	<-ctx.Done()
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdown)
-	if metricsServer != nil {
-		_ = metricsServer.Shutdown(shutdown)
-	}
+	return platform.Serve(ctx, nil, servers...)
 }

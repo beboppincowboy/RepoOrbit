@@ -17,14 +17,19 @@ import (
 )
 
 type fakeClock struct {
-	mu sync.Mutex
-	t  time.Time
+	mu       sync.Mutex
+	t        time.Time
+	deadline time.Time
+	expire   func()
 }
 
 func (c *fakeClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
+	if c.expire != nil && !c.t.Before(c.deadline) {
+		c.expire()
+	}
 	c.mu.Unlock()
 }
 
@@ -314,6 +319,13 @@ func TestStaleFailureCannotDisturbNewClaim(t *testing.T) {
 func TestExecutionTimeLimitFailsTheAttempt(t *testing.T) {
 	e := setup(t)
 	e.enqueue("t")
+	e.w.withTimeout = func(parent context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancelCause(parent)
+		e.clk.mu.Lock()
+		e.clk.deadline, e.clk.expire = e.clk.t.Add(d), func() { cancel(cause) }
+		e.clk.mu.Unlock()
+		return ctx, func() { cancel(nil) }
+	}
 	e.w.Register(kind, func(ctx context.Context, j Job, f ClaimFence) error {
 		<-ctx.Done() // a stuck handler that honors cancellation
 		return ctx.Err()
@@ -557,4 +569,46 @@ func TestResumeDuringRunIsNotLostAndNeverRevivesDeadWork(t *testing.T) {
 	}))
 	e.resume("r")
 	e.want("r", "dead", 0)
+}
+
+func TestDeadlineBeforeHeartbeat(t *testing.T) {
+	e := setup(t)
+	e.w.Heartbeat = time.Hour
+	e.w.MaxExecution = 10 * time.Millisecond
+	for _, key := range []string{"late-success", "late-error", "secret"} {
+		e.enqueue(key)
+		e.w.Register(kind, func(ctx context.Context, j Job, _ ClaimFence) error {
+			if j.Key != "secret" {
+				select {
+				case <-ctx.Done():
+					if !errors.Is(context.Cause(ctx), errTimeout) {
+						t.Errorf("cause %v", context.Cause(ctx))
+					}
+				case <-time.After(2 * time.Second):
+					t.Error("deadline waited for heartbeat")
+				}
+				if j.Key == "late-success" {
+					return nil
+				}
+			}
+			return errors.New("ghp_sensitive")
+		})
+		if !e.runOnce() {
+			t.Fatal("no job")
+		}
+		if key == "late-success" {
+			e.gone(key)
+			continue
+		}
+		e.want(key, "queued", 1)
+		var got string
+		e.must(e.pool.QueryRow(context.Background(), "SELECT last_error FROM jobs WHERE key=$1", key).Scan(&got))
+		want := "timeout"
+		if key == "secret" {
+			want = "internal_error"
+		}
+		if got != want {
+			t.Errorf("%s reason %q", key, got)
+		}
+	}
 }

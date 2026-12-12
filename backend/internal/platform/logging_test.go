@@ -51,6 +51,28 @@ func TestAccessLogUsesSafeRouteAndServerRequestID(t *testing.T) {
 	}
 }
 
+func TestAccessLogServerError(t *testing.T) {
+	var output bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(NewJSONLogger(&output))
+	defer slog.SetDefault(old)
+	router := chi.NewRouter()
+	router.Use(middleware.RequestID, AccessLog(nil))
+	router.Get("/api/{id}", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "secret-token", http.StatusServiceUnavailable)
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/42", nil))
+	var entry map[string]any
+	if err := json.Unmarshal(output.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := entry["request_id"].(string)
+	if entry["level"] != "ERROR" || entry["route"] != "/api/{id}" || id == "" ||
+		entry["error_class"] != "http_503" || entry["status_class"] != "5xx" || strings.Contains(output.String(), "secret-token") {
+		t.Fatal(output.String())
+	}
+}
+
 type apiStub struct{ unauthorized, limited, server bool }
 
 func (apiStub) Error() string        { return "secret-token" }

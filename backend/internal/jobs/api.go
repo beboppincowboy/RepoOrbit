@@ -110,6 +110,7 @@ type Worker struct {
 	Lease         time.Duration
 	Heartbeat     time.Duration
 	MaxExecution  time.Duration
+	withTimeout   func(context.Context, time.Duration, error) (context.Context, context.CancelFunc)
 	Poll          time.Duration
 	ShutdownGrace time.Duration
 	// Jitter returns a value in [0,1); nil uses math/rand. Tests inject a constant.
