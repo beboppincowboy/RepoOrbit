@@ -9,7 +9,7 @@ RepoOrbit is a modular monolith: one Go module, two Go processes that share one 
 | web | `apps/web` (`server.mjs`) | Serves the built React SPA on port 3000 and proxies API calls to `API_ORIGIN`. Holds no state. |
 | api | `backend/cmd/api` | HTTP API on port 8080: GitHub sign-in (`/auth`), REST (`/api`), GraphQL (`/graphql`), GitHub webhooks (`/webhooks/github`) and health (`/live`, `/ready`). Runs database migrations and, in Demo mode, the demo seed at startup. |
 | worker | `backend/cmd/worker` | Runs the PostgreSQL job queue: GitHub ingestion, the periodic scheduler and startup reconcile. Serves health and metrics internally on port 8081. Idle in Demo mode. |
-| db | `postgres:17.5-alpine` | The only datastore. Holds application data and the job queue, so a job is enqueued in the same transaction as the change that needs it. |
+| db | `postgres:17.12-alpine` | The only datastore. Holds application data and the job queue, so a job is enqueued in the same transaction as the change that needs it. |
 
 ## Module map
 
