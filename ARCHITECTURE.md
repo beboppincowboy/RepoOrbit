@@ -94,7 +94,7 @@ From #28. Every change follows these:
 7. Production keeps a separate web process (`apps/web/server.mjs`, running on Bun). Go does not serve the SPA. `/webhooks/github`, `/live` and `/ready` stay reachable only on the API.
 8. Observability uses `log/slog` and the Prometheus Go client, served on internal listeners only.
 9. The architecture is documented in a tracked root `ARCHITECTURE.md`.
-10. sqlc and gqlgen output is regenerated only with `make generate` (the Makefile pins `GOTOOLCHAIN=go1.24.6`; gqlgen exits silently and leaves files missing under newer Go).
+10. sqlc and gqlgen output is regenerated only with `make generate` (the Makefile pins `GOTOOLCHAIN=go1.27.5`; bump the toolchain and gqlgen together, since gqlgen v0.17.74 exited silently and left files missing under newer Go).
 
 ## Safety properties
 
