@@ -104,6 +104,10 @@ UPDATE activity_resources SET
  rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
+-- name: GetPullRequestScan :one
+SELECT phase,cursor,generation,boundary,watermark,full_scan_at FROM activity_resources
+WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests';
+
 -- name: LockPullRequestScan :one
 SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests' FOR UPDATE;

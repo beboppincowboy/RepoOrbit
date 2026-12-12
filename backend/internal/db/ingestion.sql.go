@@ -97,6 +97,34 @@ func (q *Queries) GetCredentialThrottle(ctx context.Context, userID int64) (pgty
 	return retry_after, err
 }
 
+const getPullRequestScan = `-- name: GetPullRequestScan :one
+SELECT phase,cursor,generation,boundary,watermark,full_scan_at FROM activity_resources
+WHERE repository_id=$1 AND resource='pull_requests'
+`
+
+type GetPullRequestScanRow struct {
+	Phase      string
+	Cursor     string
+	Generation int64
+	Boundary   pgtype.Timestamptz
+	Watermark  pgtype.Timestamptz
+	FullScanAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetPullRequestScan(ctx context.Context, repositoryID int64) (GetPullRequestScanRow, error) {
+	row := q.db.QueryRow(ctx, getPullRequestScan, repositoryID)
+	var i GetPullRequestScanRow
+	err := row.Scan(
+		&i.Phase,
+		&i.Cursor,
+		&i.Generation,
+		&i.Boundary,
+		&i.Watermark,
+		&i.FullScanAt,
+	)
+	return i, err
+}
+
 const getSyncRepository = `-- name: GetSyncRepository :one
 SELECT is_private, is_demo FROM repositories WHERE id = $1
 `

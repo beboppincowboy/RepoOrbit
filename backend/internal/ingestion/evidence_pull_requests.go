@@ -28,9 +28,23 @@ func pullRequestsDisabled(repo githubapp.Repo) bool {
 }
 
 type pullRequestPage struct {
-	disabled bool
-	items    []githubapp.PullRequest
-	next     string
+	disabled           bool
+	items              []githubapp.PullRequest
+	next               string
+	newestUpdatedFirst bool
+}
+
+type pullRequestPageFetch struct {
+	client  pullRequestFetcher
+	request string
+}
+
+func (f pullRequestPageFetch) fetch(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
+	if pullRequestsDisabled(repo) {
+		return pullRequestPage{disabled: true}, nil
+	}
+	items, next, err := f.client.FetchPullRequestsCursor(ctx, token, repo.FullName, f.request)
+	return pullRequestPage{items: items, next: next, newestUpdatedFirst: newestUpdatedFirst(f.request)}, err
 }
 
 // SyncPullRequests imports one page and atomically registers all required child histories.
@@ -46,12 +60,8 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		}
 		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, code)
 	}()
-	var phase, cursor string
-	var generation int64
-	var boundary time.Time
-	var watermark, fullScanAt pgtype.Timestamptz
-	err = d.Pool.QueryRow(ctx, `SELECT phase,cursor,generation,boundary,watermark,full_scan_at FROM activity_resources WHERE repository_id=$1 AND resource='pull_requests'`, repoID).Scan(&phase, &cursor, &generation, &boundary, &watermark, &fullScanAt)
-	if errors.Is(err, pgx.ErrNoRows) || phase == "current" {
+	scan, err := db.New(d.Pool).GetPullRequestScan(ctx, repoID)
+	if errors.Is(err, pgx.ErrNoRows) || scan.Phase == "current" {
 		return nil
 	}
 	if err != nil {
@@ -64,18 +74,13 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 	started := d.Clock.Now()
 	// A scan normally lists newest changes first so it can stop early. Without a watermark, or when the last full scan
 	// is pullFullScanAge old, it reads full history in GitHub's default order.
-	request := cursor
-	if request == "" && watermark.Valid && fullScanAt.Valid && started.Sub(fullScanAt.Time) < pullFullScanAge {
+	request := scan.Cursor
+	if request == "" && scan.Watermark.Valid && scan.FullScanAt.Valid && started.Sub(scan.FullScanAt.Time) < pullFullScanAge {
 		request = "state=all&sort=updated&direction=desc&per_page=100"
 	}
 	skipped := false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
-		if pullRequestsDisabled(repo) {
-			return pullRequestPage{disabled: true}, nil
-		}
-		items, next, err := fetcher.FetchPullRequestsCursor(ctx, token, repo.FullName, request)
-		return pullRequestPage{items: items, next: next}, err
-	}, func(tx pgx.Tx, data any) error {
+	fetchPage := pullRequestPageFetch{client: fetcher, request: request}
+	err = d.withEvidencePage(ctx, job, fence, repoID, fetchPage.fetch, func(tx pgx.Tx, data any) error {
 		checkpoint, err := db.New(tx).LockPullRequestScan(ctx, repoID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRace
@@ -83,7 +88,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if err != nil {
 			return err
 		}
-		if phase != checkpoint.Phase || cursor != checkpoint.Cursor || generation != checkpoint.Generation {
+		if scan.Phase != checkpoint.Phase || scan.Cursor != checkpoint.Cursor || scan.Generation != checkpoint.Generation {
 			return errRace
 		}
 		page := data.(pullRequestPage)
@@ -97,7 +102,7 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			if p.ID <= 0 || p.Number <= 0 || p.CreatedAt.IsZero() || p.UpdatedAt.IsZero() {
 				return errors.New("invalid pull request page")
 			}
-			if p.State != "open" && p.CreatedAt.Before(boundary) && p.UpdatedAt.Before(boundary) && (p.MergedAt == nil || p.MergedAt.Before(boundary)) && (p.ClosedAt == nil || p.ClosedAt.Before(boundary)) {
+			if p.State != "open" && p.CreatedAt.Before(scan.Boundary.Time) && p.UpdatedAt.Before(scan.Boundary.Time) && (p.MergedAt == nil || p.MergedAt.Before(scan.Boundary.Time)) && (p.ClosedAt == nil || p.ClosedAt.Before(scan.Boundary.Time)) {
 				continue
 			}
 			actorID, actorLogin, actorType, err := evidenceActor(p.User)
@@ -129,19 +134,19 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, page.next)
 			return err
 		}
-		if phase == "backfill" && cursor != "" {
+		if scan.Phase == "backfill" && scan.Cursor != "" {
 			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "pull_requests"})
 			return err
 		}
 		// Once a repository has a watermark, a scan settles in one pass: items added or moved to the top mid-scan only
 		// repeat others, and a later scan lists them (the full scan at the latest). Backfill still confirms.
-		settled := cursor == "" || checkpoint.Watermark.Valid
+		settled := scan.Cursor == "" || checkpoint.Watermark.Valid
 		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{SinglePage: settled, RepositoryID: repoID, Resource: "pull_requests"})
 		if err != nil {
 			return err
 		}
 		if stable {
-			if !newestUpdatedFirst(request) {
+			if !page.newestUpdatedFirst {
 				if err = db.New(tx).MarkPullRequestFullScan(ctx, repoID); err != nil {
 					return err
 				}
