@@ -17,14 +17,19 @@ import (
 )
 
 type fakeClock struct {
-	mu sync.Mutex
-	t  time.Time
+	mu       sync.Mutex
+	t        time.Time
+	deadline time.Time
+	expire   func()
 }
 
 func (c *fakeClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
+	if c.expire != nil && !c.t.Before(c.deadline) {
+		c.expire()
+	}
 	c.mu.Unlock()
 }
 
@@ -254,14 +259,14 @@ func TestReclaimRejectsStaleWorkerEffects(t *testing.T) {
 	e.want("r", "running", 0)
 	// the first worker "crashes": its lease lapses and a second worker reclaims
 	e.clk.Advance(2 * time.Minute)
-	if e.w.heartbeat(ctx, stale) {
+	if held, _ := e.w.heartbeat(ctx, stale); held {
 		t.Fatal("heartbeat on an expired lease must be rejected")
 	}
 	if !e.runOnce() {
 		t.Fatal("expired lease was not reclaimed")
 	}
 	e.gone("r")
-	if e.w.heartbeat(ctx, stale) {
+	if held, _ := e.w.heartbeat(ctx, stale); held {
 		t.Fatal("old-generation heartbeat accepted")
 	}
 	close(release)
@@ -314,6 +319,13 @@ func TestStaleFailureCannotDisturbNewClaim(t *testing.T) {
 func TestExecutionTimeLimitFailsTheAttempt(t *testing.T) {
 	e := setup(t)
 	e.enqueue("t")
+	e.w.withTimeout = func(parent context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancelCause(parent)
+		e.clk.mu.Lock()
+		e.clk.deadline, e.clk.expire = e.clk.t.Add(d), func() { cancel(cause) }
+		e.clk.mu.Unlock()
+		return ctx, func() { cancel(nil) }
+	}
 	e.w.Register(kind, func(ctx context.Context, j Job, f ClaimFence) error {
 		<-ctx.Done() // a stuck handler that honors cancellation
 		return ctx.Err()
@@ -557,4 +569,79 @@ func TestResumeDuringRunIsNotLostAndNeverRevivesDeadWork(t *testing.T) {
 	}))
 	e.resume("r")
 	e.want("r", "dead", 0)
+}
+
+func TestDeadlineBeforeHeartbeat(t *testing.T) {
+	e := setup(t)
+	e.w.Heartbeat = time.Hour
+	e.w.MaxExecution = 10 * time.Millisecond
+	for _, key := range []string{"late-success", "late-error", "secret"} {
+		e.enqueue(key)
+		e.w.Register(kind, func(ctx context.Context, j Job, _ ClaimFence) error {
+			if j.Key != "secret" {
+				select {
+				case <-ctx.Done():
+					if !errors.Is(context.Cause(ctx), errTimeout) {
+						t.Errorf("cause %v", context.Cause(ctx))
+					}
+				case <-time.After(2 * time.Second):
+					t.Error("deadline waited for heartbeat")
+				}
+				if j.Key == "late-success" {
+					return nil
+				}
+			}
+			return errors.New("ghp_sensitive")
+		})
+		if !e.runOnce() {
+			t.Fatal("no job")
+		}
+		if key == "late-success" {
+			e.gone(key)
+			continue
+		}
+		e.want(key, "queued", 1)
+		var got string
+		e.must(e.pool.QueryRow(context.Background(), "SELECT last_error FROM jobs WHERE key=$1", key).Scan(&got))
+		want := "timeout"
+		if key == "secret" {
+			want = "internal_error"
+		}
+		if got != want {
+			t.Errorf("%s reason %q", key, got)
+		}
+	}
+}
+
+// A renewal that fails while the claim may still be held schedules a labeled,
+// backed-off retry instead of abandoning the job as lost until the lease expires.
+func TestRenewalFailureRetries(t *testing.T) {
+	e := setup(t)
+	e.w.Lease = 200 * time.Millisecond // renewals give up after Lease-Heartbeat
+	e.enqueue("r")
+	var cause error
+	e.w.Register(kind, func(ctx context.Context, j Job, _ ClaimFence) error {
+		// Hold the row lock so the next renewal blocks past its bound.
+		tx, err := e.pool.Begin(context.Background())
+		e.must(err)
+		var id int64
+		e.must(tx.QueryRow(context.Background(), "SELECT id FROM jobs WHERE key=$1 FOR UPDATE", j.Key).Scan(&id))
+		<-ctx.Done()
+		cause = context.Cause(ctx)
+		e.must(tx.Rollback(context.Background()))
+		return ctx.Err()
+	})
+	if !e.runOnce() {
+		t.Fatal("no job")
+	}
+	if !errors.Is(cause, errRenewalFailed) {
+		t.Fatalf("cause %v, want errRenewalFailed", cause)
+	}
+	e.want("r", "queued", 1)
+	var why string
+	var runAt time.Time
+	e.must(e.pool.QueryRow(context.Background(), "SELECT last_error, run_at FROM jobs WHERE key='r'").Scan(&why, &runAt))
+	if why != "renewal_failed" || !runAt.After(e.clk.Now()) {
+		t.Fatalf("reason %q run_at %v, want renewal_failed after %v", why, runAt, e.clk.Now())
+	}
 }
