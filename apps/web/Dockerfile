@@ -6,6 +6,8 @@ COPY . .
 RUN bun run build
 
 FROM oven/bun:1.4.5-alpine
+# Upgrade so a cached base layer still gets the latest security patches.
+RUN apk upgrade --no-cache
 WORKDIR /app
 # API_ORIGIN is read at runtime by server.mjs, so compose sets it; the image does not bake it in.
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 API_ORIGIN=http://api:8080
