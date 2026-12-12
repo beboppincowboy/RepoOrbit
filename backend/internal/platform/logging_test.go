@@ -168,3 +168,10 @@ func TestRejectedRequestsKeepTheirRoute(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestErrorStage(t *testing.T) {
+	err := Startup("migrate", context.Canceled)
+	if ErrorStage(err) != "migrate" || !errors.Is(err, context.Canceled) || ErrorStage(errors.New("x")) != "serve" {
+		t.Fatal(ErrorStage(err))
+	}
+}

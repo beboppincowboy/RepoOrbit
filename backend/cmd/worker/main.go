@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -48,7 +47,7 @@ func start(addr string) {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return
 		}
-		slog.Error("worker stopped", "error_class", platform.ErrorClass(err))
+		slog.Error("worker stopped", "stage", platform.ErrorStage(err), "error_class", platform.ErrorClass(err))
 		os.Exit(1)
 	}
 }
@@ -56,11 +55,13 @@ func start(addr string) {
 func run(ctx context.Context, addr string) error {
 	cfg, err := platform.LoadConfig()
 	if err != nil {
-		return err
+		// LoadConfig errors are fixed text naming the bad variable, so they are safe to log.
+		slog.Error("invalid configuration", "detail", err.Error())
+		return platform.Startup("config", err)
 	}
 	pool, err := platform.OpenDB(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return fmt.Errorf("database unavailable: %w", err)
+		return platform.Startup("open_db", err)
 	}
 	defer pool.Close()
 	registry := prometheus.NewRegistry()

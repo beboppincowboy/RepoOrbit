@@ -144,6 +144,26 @@ func MaxBytesReader(w http.ResponseWriter, body io.ReadCloser, limit int64) io.R
 	}
 }
 
+type startupError struct {
+	stage string
+	err   error
+}
+
+func (e *startupError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *startupError) Unwrap() error { return e.err }
+
+// Startup tags err with the startup step that failed (config, migrate, seed, open_db).
+func Startup(stage string, err error) error { return &startupError{stage, err} }
+
+// ErrorStage names the step Startup recorded, or "serve" for a failure after startup.
+func ErrorStage(err error) string {
+	var s *startupError
+	if errors.As(err, &s) {
+		return s.stage
+	}
+	return "serve"
+}
+
 // ErrorClass describes an error without copying its potentially sensitive message.
 func ErrorClass(err error) string {
 	if err == nil {
