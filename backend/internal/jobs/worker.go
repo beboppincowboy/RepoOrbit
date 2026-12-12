@@ -16,7 +16,10 @@ import (
 
 const maxAttempts = 5
 
-var errTimeout = errors.New("jobs: execution time limit exceeded")
+var (
+	errTimeout       = errors.New("jobs: execution time limit exceeded")
+	errRenewalFailed = errors.New("jobs: claim renewal failed")
+)
 
 func (w *Worker) now() time.Time {
 	if w.Clock == nil {
@@ -35,6 +38,15 @@ func orDefault(v, d time.Duration) time.Duration {
 func (w *Worker) lease() time.Duration          { return orDefault(w.Lease, 60*time.Second) }
 func (w *Worker) heartbeatEvery() time.Duration { return orDefault(w.Heartbeat, 20*time.Second) }
 func (w *Worker) maxExecution() time.Duration   { return orDefault(w.MaxExecution, 5*time.Minute) }
+
+// renewalBound is how long one renewal may take: a lease renewed a tick ago expires lease-heartbeat from now,
+// after which the renewal could not keep the claim anyway.
+func (w *Worker) renewalBound() time.Duration {
+	if d := w.lease() - w.heartbeatEvery(); d > 0 {
+		return d
+	}
+	return w.lease()
+}
 
 // backoff is 30s doubling per spent attempt (capped at 1h) plus up to 20% jitter.
 func (w *Worker) backoff(attempt int) time.Duration {
@@ -81,14 +93,12 @@ func (w *Worker) claim(ctx context.Context) (Job, bool, error) {
 	return Job{ID: r.ID, Kind: Kind(r.Kind), Key: r.Key, Generation: r.Generation, Attempt: int(r.Attempts) + 1}, true, nil
 }
 
-// heartbeat extends the lease; false means the claim was lost (expired or taken over).
-func (w *Worker) heartbeat(ctx context.Context, j Job) bool {
+// heartbeat extends the lease. held is false when the claim was lost (expired or taken over);
+// err means the renewal itself failed, so whether the claim is still held is unknown.
+func (w *Worker) heartbeat(ctx context.Context, j Job) (held bool, err error) {
 	now := w.now()
 	n, err := db.New(w.Pool).HeartbeatJob(ctx, db.HeartbeatJobParams{ID: j.ID, Generation: j.Generation, LeaseUntil: ts(now.Add(w.lease())), Now: ts(now)})
-	if err != nil && !errors.Is(err, context.Canceled) {
-		slog.Error("job renewal failed", "kind", metricKind(j.Kind), "error_class", platform.ErrorClass(err))
-	}
-	return err == nil && n == 1
+	return err == nil && n == 1, err
 }
 
 type fence struct {
@@ -151,14 +161,20 @@ func (w *Worker) execute(hard context.Context, j Job) {
 			case <-jctx.Done():
 				return
 			case <-t.C:
-				renewal, end := context.WithTimeout(jctx, min(10*time.Second, w.lease()))
-				ok := w.heartbeat(renewal, j)
+				renewal, end := context.WithTimeout(jctx, w.renewalBound())
+				held, err := w.heartbeat(renewal, j)
 				end()
-				if !ok {
-					if jctx.Err() == nil {
-						slog.Warn("job claim not renewed", "kind", metricKind(j.Kind))
-						cancel(ErrLostClaim)
-					}
+				switch {
+				case jctx.Err() != nil:
+					return // the attempt already ended
+				case err != nil:
+					// The claim may still be ours, so finish schedules a backed-off retry instead of waiting out the lease.
+					slog.Error("job renewal failed", "kind", metricKind(j.Kind), "error_class", platform.ErrorClass(err))
+					cancel(errRenewalFailed)
+					return
+				case !held:
+					slog.Warn("job claim not renewed", "kind", metricKind(j.Kind))
+					cancel(ErrLostClaim)
 					return
 				}
 			}
@@ -229,6 +245,8 @@ func reason(err error) string {
 	switch {
 	case errors.Is(err, errTimeout):
 		return "timeout"
+	case errors.Is(err, errRenewalFailed):
+		return "renewal_failed"
 	case errors.As(err, &d):
 		return deferReason(d.Reason)
 	case errors.As(err, &p):
@@ -281,8 +299,12 @@ func (w *Worker) finish(ctx context.Context, j Job, err, cause, shutdown error) 
 		if j.Attempt >= maxAttempts {
 			outcome = "dead" // RetryJob kills a job with no attempts left
 		}
-		if errors.Is(cause, errTimeout) {
+		// Label the retry by why the attempt was cut short, not by the handler's cancellation error.
+		switch {
+		case errors.Is(cause, errTimeout):
 			err = errTimeout
+		case errors.Is(cause, errRenewalFailed):
+			err = errRenewalFailed
 		}
 		n, e = q.RetryJob(ctx, db.RetryJobParams{ID: j.ID, Generation: j.Generation, MaxAttempts: maxAttempts, RunAt: ts(now.Add(w.backoff(j.Attempt))), Reason: reason(err), Now: ts(now)})
 	}
