@@ -135,6 +135,8 @@ func apiError(resp *http.Response) *APIError {
 		secondary = secondaryRateLimitMessage(body)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && (rateLimitHeaders(h) || secondary)) {
+		remaining, _ := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
+		secondary = secondary || (resp.StatusCode == http.StatusTooManyRequests && remaining > 0)
 		e.RetryAt = time.Now().Add(time.Minute) // GitHub gave no usable time
 		if secs, err := strconv.Atoi(h.Get("Retry-After")); err == nil && secs > 0 {
 			e.RetryAt = time.Now().Add(time.Duration(secs) * time.Second)

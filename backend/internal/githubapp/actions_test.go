@@ -107,3 +107,15 @@ func TestSecondaryRateLimitIsNotPermissionDenied(t *testing.T) {
 		t.Fatalf("retry in %v, want about one minute", wait)
 	}
 }
+
+func TestRateLimitWithRemainingQuotaUsesFallback(t *testing.T) {
+	start := time.Now()
+	response := &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header)}
+	response.Header.Set("X-RateLimit-Remaining", "42")
+	response.Header.Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(time.Hour).Unix(), 10))
+
+	retryAt := apiError(response).RetryAt
+	if retryAt.Before(start.Add(time.Minute)) || retryAt.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("retry in %v, want one minute", retryAt.Sub(start))
+	}
+}
