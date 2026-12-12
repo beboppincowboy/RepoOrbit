@@ -230,6 +230,10 @@ func (t *telemetryTransport) secondaryRateLimit(resp *http.Response, cancel cont
 		io.Reader
 		io.Closer
 	}{reader, resp.Body}
+	return secondaryRateLimitMessage(prefix)
+}
+
+func secondaryRateLimitMessage(prefix []byte) bool {
 	body := strings.ToLower(string(prefix))
 	return strings.Contains(body, "secondary rate limit") || strings.Contains(body, "abuse detection")
 }

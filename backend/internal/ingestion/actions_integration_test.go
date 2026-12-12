@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -207,4 +210,56 @@ func TestDeliveryPaginationReconcilesDeletedRecords(t *testing.T) {
 	signalActivity(t, e, id, false)
 	drainPages()
 	check(96, 96, 0)
+}
+
+// secondaryLimitTransport exercises the production client while coordinating two child calls.
+type secondaryLimitTransport struct {
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+func (rt secondaryLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/actions/runs/1/jobs") {
+		close(rt.started)
+		<-req.Context().Done()
+		close(rt.canceled)
+		return nil, req.Context().Err()
+	}
+	if strings.HasSuffix(req.URL.Path, "/actions/runs/2/jobs") {
+		<-rt.started
+		return &http.Response{StatusCode: 403, Header: http.Header{"X-Ratelimit-Remaining": []string{"42"}}, Body: io.NopCloser(strings.NewReader(`{"message":"secondary rate limit"}`)), Request: req}, nil
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestSecondaryRateLimitDefersAndCancelsSibling(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	uid := e.signIn("alice")
+	id := e.gh.AddRepo("alice", "limited", false)
+	e.store(uid, id, false)
+	signalActivity(t, e, id, true)
+	now := time.Now().UTC().Truncate(time.Second)
+	e.gh.SetWorkflows(id, githubapp.Workflow{ID: 1, Name: "ci", UpdatedAt: now})
+	e.gh.SetWorkflowRuns(id, githubapp.WorkflowRun{ID: 1, WorkflowID: 1, CreatedAt: now, UpdatedAt: now}, githubapp.WorkflowRun{ID: 2, WorkflowID: 1, CreatedAt: now, UpdatedAt: now})
+	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
+	if _, ok := e.deps.SyncActions(ctx, job, e.fence()).(*jobs.Defer); !ok {
+		t.Fatal("workflow stage did not advance")
+	}
+	rt := secondaryLimitTransport{started: make(chan struct{}), canceled: make(chan struct{})}
+	e.ghc.HTTP.Transport = rt
+	err := e.deps.SyncActions(ctx, job, e.fence())
+	var deferred *jobs.Defer
+	if !errors.As(err, &deferred) || deferred.Reason != ingestion.CodeRateLimited {
+		t.Fatalf("expected rate deferral, got %v", err)
+	}
+	select {
+	case <-rt.canceled:
+	default:
+		t.Fatal("sibling was not canceled")
+	}
+	var code *string
+	if err := e.pool.QueryRow(ctx, `SELECT last_error_code FROM activity_resources WHERE repository_id=$1 AND resource='actions'`, id).Scan(&code); err != nil || code == nil || *code != ingestion.CodeRateLimited {
+		t.Fatalf("code=%v err=%v", code, err)
+	}
 }

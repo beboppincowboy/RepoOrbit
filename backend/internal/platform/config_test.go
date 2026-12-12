@@ -63,3 +63,19 @@ func TestLoadConfigModes(t *testing.T) {
 		})
 	}
 }
+
+func TestChildFetchConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("GITHUB_CLIENT_ID", "")
+	t.Setenv("GITHUB_CLIENT_SECRET", "")
+	t.Setenv("CHILD_FETCH_PER_CREDENTIAL", "")
+	t.Setenv("CHILD_FETCH_GLOBAL", "")
+	cfg, err := LoadConfig()
+	if err != nil || cfg.ChildPerCredential != 2 || cfg.ChildGlobal != 8 {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	t.Setenv("CHILD_FETCH_GLOBAL", "0")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("accepted zero global limit")
+	}
+}

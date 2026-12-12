@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,8 @@ type RepoFetcher interface {
 
 // Deps are the collaborators of the metadata refresh handler.
 type Deps struct {
+	ChildPool               *ChildPool
+	childPoolOnce           sync.Once
 	Pool                    *pgxpool.Pool
 	GitHub                  RepoFetcher
 	Tokens                  TokenSource
@@ -292,7 +295,9 @@ func (d *Deps) checkActivityAccess(ctx context.Context, uid, repoID int64, token
 	var api *githubapp.APIError
 	switch {
 	case errors.As(err, &api) && api.Unauthorized():
-		_ = d.Tokens.Revoke(ctx, uid)
+		if err := d.Tokens.Revoke(ctx, uid); err != nil {
+			slog.Error("ingestion: revoke failed", "error_class", platform.ErrorClass(err))
+		}
 		return repositories.Decision{}
 	case errors.As(err, &api) && api.RateLimited():
 		return repositories.Decision{Unverified: true, RetryAt: api.RetryAt}

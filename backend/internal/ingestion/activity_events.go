@@ -61,10 +61,7 @@ func (d *Deps) syncEventResource(ctx context.Context, job jobs.Job, fence jobs.C
 		if !ok {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
-			return err
-		})
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
 	}()
 	var phase, cursor string
 	var generation int64

@@ -104,11 +104,24 @@ UPDATE activity_resources SET
  rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
+-- name: GetPullRequestScan :one
+SELECT phase,cursor,generation,boundary,watermark,full_scan_at FROM activity_resources
+WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests';
+
 -- name: LockPullRequestScan :one
-SELECT phase,cursor,generation,previous_scan FROM activity_resources
+SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests' FOR UPDATE;
 
--- name: IsDeliveryScanStable :one
+-- name: MarkPullRequestFullScan :exec
+UPDATE activity_resources SET full_scan_at=scan_started_at
+WHERE repository_id=sqlc.arg(repository_id) AND resource='pull_requests';
+
+-- name: ListStaleReviewChildren :many
+SELECT parent_id,parent_number FROM activity_children
+WHERE repository_id=sqlc.arg(repository_id) AND resource='reviews' AND complete AND watermark < sqlc.arg(rescan_before)::timestamptz
+ORDER BY parent_id;
+
+-- name: IsActivityScanStable :one
 SELECT COALESCE(sqlc.arg(single_page)::boolean OR previous_scan=current_scan
  OR (sqlc.arg(workflows)::boolean AND NOT EXISTS (
    SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))

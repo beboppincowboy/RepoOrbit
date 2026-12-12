@@ -48,10 +48,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		if err != nil {
 			return
 		}
-		_ = fence.Commit(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
-			return err
-		})
+		recordFailureCode(ctx, fence, `UPDATE activity_resources SET last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, code)
 	}()
 	repoID, err := parseRepoKey(job.Key)
 	if err != nil {
@@ -84,7 +81,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	started := d.Clock.Now()
 	committed, denied := false, false
 	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
-		p, fetchErr := fetchDeliveryPage(ctx, fetcher, token, repo.FullName, stage, query, boundary)
+		p, fetchErr := fetchDeliveryPage(ctx, d.childPool(), fetcher, token, repo.FullName, stage, query, boundary)
 		if fetchErr == nil && p.next != "" && p.next == query {
 			fetchErr = errors.New("cyclic delivery pagination")
 		}
@@ -133,7 +130,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, next)
 			return err
 		}
-		stable, err := db.New(tx).IsDeliveryScanStable(ctx, db.IsDeliveryScanStableParams{Workflows: stage == "workflows", RepositoryID: repoID, Resource: resource, SinglePage: (stage != "runs" && cursor == "") || (stage == "runs" && query == "" && !p.jobsPaginated)})
+		stable, err := db.New(tx).IsActivityScanStable(ctx, db.IsActivityScanStableParams{Workflows: stage == "workflows", RepositoryID: repoID, Resource: resource, SinglePage: (stage != "runs" && cursor == "") || (stage == "runs" && query == "" && !p.jobsPaginated)})
 		if err != nil {
 			return err
 		}
@@ -164,7 +161,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	return &jobs.Defer{RetryAt: d.Clock.Now(), Reason: "continue"}
 }
 
-func fetchDeliveryPage(ctx context.Context, fetcher deliveryFetcher, token, fullName, stage, query string, boundary time.Time) (deliveryPage, error) {
+func fetchDeliveryPage(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName, stage, query string, boundary time.Time) (deliveryPage, error) {
 	var p deliveryPage
 	var err error
 	switch stage {
@@ -180,7 +177,7 @@ func fetchDeliveryPage(ctx context.Context, fetcher deliveryFetcher, token, full
 		if n := len(p.runs); n > 0 && p.runs[n-1].CreatedAt.Before(boundary) {
 			p.next = ""
 		}
-		p.jobs, p.jobsPaginated, err = fetchWorkflowJobsForRuns(ctx, fetcher, token, fullName, p.runs, boundary)
+		p.jobs, p.jobsPaginated, err = fetchWorkflowJobsForRuns(ctx, pool, fetcher, token, fullName, p.runs, boundary)
 		return p, err
 	default:
 		p.deployments, p.next, err = fetcher.FetchDeployments(ctx, token, fullName, query)
@@ -190,51 +187,71 @@ func fetchDeliveryPage(ctx context.Context, fetcher deliveryFetcher, token, full
 		if n := len(p.deployments); n > 0 && p.deployments[n-1].CreatedAt.Before(boundary) {
 			p.next = ""
 		}
-		p.statuses, err = fetchDeploymentStatusesForPage(ctx, fetcher, token, fullName, p.deployments, boundary)
+		p.statuses, err = fetchDeploymentStatusesForPage(ctx, pool, fetcher, token, fullName, p.deployments, boundary)
 		return p, err
 	}
 }
 
-func fetchWorkflowJobsForRuns(ctx context.Context, fetcher deliveryFetcher, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, bool, error) {
-	paginated := false
-	jobsByRun := make(map[int64][]githubapp.WorkflowJob)
+func fetchWorkflowJobsForRuns(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, bool, error) {
+	type result struct {
+		jobs      []githubapp.WorkflowJob
+		paginated bool
+	}
+	var eligible []githubapp.WorkflowRun
 	for _, run := range runs {
-		if run.CreatedAt.Before(boundary) {
-			continue
+		if !run.CreatedAt.Before(boundary) {
+			eligible = append(eligible, run)
 		}
-		jobCursor := ""
+	}
+	results, err := mapChildren(ctx, pool, eligible, func(ctx context.Context, run githubapp.WorkflowRun) (result, error) {
+		var out result
+		cursor := ""
 		seen := map[string]bool{}
 		for {
-			items, next, err := fetcher.FetchWorkflowJobs(ctx, token, fullName, run.ID, jobCursor)
+			items, next, err := fetcher.FetchWorkflowJobs(ctx, token, fullName, run.ID, cursor)
 			if err != nil {
-				return nil, false, err
+				return result{}, err
 			}
-			jobsByRun[run.ID] = append(jobsByRun[run.ID], items...)
+			out.jobs = append(out.jobs, items...)
 			if next == "" {
-				break
+				return out, nil
 			}
-			paginated = true
+			out.paginated = true
 			if seen[next] {
-				return nil, false, errors.New("cyclic job pagination")
+				return result{}, errors.New("cyclic job pagination")
 			}
 			seen[next] = true
-			jobCursor = next
+			cursor = next
 		}
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	jobsByRun := make(map[int64][]githubapp.WorkflowJob)
+	paginated := false
+	for i, result := range results {
+		jobsByRun[eligible[i].ID] = result.jobs
+		paginated = paginated || result.paginated
 	}
 	return jobsByRun, paginated, nil
 }
 
-func fetchDeploymentStatusesForPage(ctx context.Context, fetcher deliveryFetcher, token, fullName string, deployments []githubapp.Deployment, boundary time.Time) (map[int64][]githubapp.DeploymentStatus, error) {
-	statuses := make(map[int64][]githubapp.DeploymentStatus)
+func fetchDeploymentStatusesForPage(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName string, deployments []githubapp.Deployment, boundary time.Time) (map[int64][]githubapp.DeploymentStatus, error) {
+	var eligible []githubapp.Deployment
 	for _, dep := range deployments {
-		if dep.CreatedAt.Before(boundary) {
-			continue
+		if !dep.CreatedAt.Before(boundary) {
+			eligible = append(eligible, dep)
 		}
-		items, err := fetcher.FetchDeploymentStatuses(ctx, token, fullName, dep.ID)
-		if err != nil {
-			return nil, err
-		}
-		statuses[dep.ID] = items
+	}
+	results, err := mapChildren(ctx, pool, eligible, func(ctx context.Context, dep githubapp.Deployment) ([]githubapp.DeploymentStatus, error) {
+		return fetcher.FetchDeploymentStatuses(ctx, token, fullName, dep.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	statuses := make(map[int64][]githubapp.DeploymentStatus)
+	for i, dep := range eligible {
+		statuses[dep.ID] = results[i]
 	}
 	return statuses, nil
 }

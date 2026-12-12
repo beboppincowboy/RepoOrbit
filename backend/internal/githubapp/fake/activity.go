@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ type PullRequestFixture struct {
 	ClosedAt  *time.Time `json:"closed_at"`
 	MergedAt  *time.Time `json:"merged_at"`
 	User      IssueActor `json:"user"`
+	// ListedAt, when set, is where sort=updated places the pull request instead of UpdatedAt: GitHub's listing is
+	// not always ordered by the updated_at it returns.
+	ListedAt time.Time `json:"-"`
 }
 type ReviewFixture struct {
 	ID          int64      `json:"id"`
@@ -136,7 +140,18 @@ func (s *Server) repoActivity(w http.ResponseWriter, r *http.Request, login stri
 			http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
 			return
 		}
-		activityFixturePage(w, r, s.pulls[id])
+		// Like GitHub, /pulls has no since filter and defaults sort=updated to ascending.
+		items, ok := listOrder(r.URL.Query(), s.pulls[id], "asc", func(p PullRequestFixture) (time.Time, int64) {
+			if !p.ListedAt.IsZero() {
+				return p.ListedAt, p.ID
+			}
+			return p.UpdatedAt, p.ID
+		})
+		if !ok {
+			http.Error(w, `{"message":"Bad Request"}`, http.StatusBadRequest)
+			return
+		}
+		activityFixturePage(w, r, items)
 	} else if number <= 0 {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	} else {
@@ -162,6 +177,29 @@ func (s *Server) repoComments(id int64, r *http.Request) []CommentFixture {
 		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	return out
+}
+
+// listOrder applies sort=updated and direction to a copy of items, breaking ties by ID in the same direction. Without
+// sort, items keep their fixture order. ok is false for a sort or direction the fake does not support.
+func listOrder[T any](q url.Values, items []T, defaultDirection string, key func(T) (time.Time, int64)) ([]T, bool) {
+	direction := cmp.Or(q.Get("direction"), defaultDirection)
+	if (direction != "asc" && direction != "desc") || (q.Has("sort") && q.Get("sort") != "updated") {
+		return nil, false
+	}
+	if !q.Has("sort") {
+		return items, true
+	}
+	out := slices.Clone(items)
+	slices.SortStableFunc(out, func(a, b T) int {
+		at, aid := key(a)
+		bt, bid := key(b)
+		order := cmp.Or(at.Compare(bt), cmp.Compare(aid, bid))
+		if direction == "desc" {
+			return -order
+		}
+		return order
+	})
+	return out, true
 }
 
 func paginateFixture[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
