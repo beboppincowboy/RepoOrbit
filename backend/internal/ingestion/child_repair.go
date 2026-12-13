@@ -25,19 +25,19 @@ const DefaultChildRepairWindow = 12 * time.Hour
 
 // childState is a child row as it was before a fetch. The zero value is a parent with no row yet.
 type childState struct {
-	found, complete bool
-	version         string // the parent's version at the last fetch
-	dirty           int64  // bumped by a signal that the children changed
-	processed       int64  // the dirty value read before the last fetch
-	epoch           int64  // the forced-repair flag read before the last fetch
-	due             time.Time
-	listed          []int64 // the IDs of the last fetch
+	complete  bool
+	version   string // the parent's version at the last fetch
+	dirty     int64  // bumped by a signal that the children changed
+	processed int64  // the dirty value read before the last fetch
+	epoch     int64  // the forced-repair flag read before the last fetch
+	due       time.Time
+	listed    []int64 // the IDs of the last fetch
 }
 
 // childNeedsFetch reports whether a parent's children must be read again. version is the parent's current version,
 // active whether its children can still change without the version changing, and epoch the stream's forced-repair flag.
 func childNeedsFetch(c childState, version string, active bool, epoch int64, now time.Time) bool {
-	return !c.found || !c.complete || c.dirty > c.processed || c.epoch < epoch || active || c.version != version || !now.Before(c.due)
+	return !c.complete || c.dirty > c.processed || c.epoch < epoch || active || c.version != version || !now.Before(c.due)
 }
 
 func runActive(status string) bool { return status != "completed" }
@@ -95,6 +95,9 @@ func (d *Deps) newChildPlan(ctx context.Context, repoID int64, stream string) (c
 
 func (d *Deps) childPlanner(repoID int64) childPlanner {
 	return func(ctx context.Context, resource string, ids []int64) (childPlan, error) {
+		if len(ids) == 0 {
+			return childPlan{}, nil
+		}
 		stream := map[string]string{childRunJobs: "actions", childDeploymentStatuses: "deployments", childIssueTimelines: "issues"}[resource]
 		plan, err := d.newChildPlan(ctx, repoID, stream)
 		if err != nil {
@@ -106,7 +109,7 @@ func (d *Deps) childPlanner(repoID int64) childPlanner {
 			return childPlan{}, err
 		}
 		for _, r := range rows {
-			plan.states[r.ParentID] = childState{found: true, complete: r.Complete, version: r.ParentVersion, dirty: r.DirtyGeneration, processed: r.ProcessedGeneration, epoch: r.RepairEpoch, due: r.RepairDueAt.Time, listed: r.PreviousScan}
+			plan.states[r.ParentID] = childState{complete: r.Complete, version: r.ParentVersion, dirty: r.DirtyGeneration, processed: r.ProcessedGeneration, epoch: r.RepairEpoch, due: r.RepairDueAt.Time, listed: r.PreviousScan}
 		}
 		if resource != childDeploymentStatuses {
 			return plan, nil

@@ -249,6 +249,14 @@ func TestIssueSweepRepairsTimelinesCatchUpNoLongerLists(t *testing.T) {
 		t.Fatalf("stored issues = %d", n)
 	}
 
+	// A worker from before migration 23 can still store an issue without child state.
+	r.exec(`DELETE FROM activity_children WHERE repository_id=$1 AND resource='issue_timelines' AND parent_id=3`, r.id)
+	r.poll()
+	r.syncIssues()
+	if got := r.requests.take()["timeline"]; got != 1 {
+		t.Fatalf("missing child repairs = %d, want 1", got)
+	}
+
 	r.exec(`UPDATE activity_children SET repair_due_at=now()-interval '1 second' WHERE repository_id=$1 AND resource='issue_timelines' AND parent_id=2`, r.id)
 	r.poll()
 	r.syncIssues()
@@ -361,8 +369,16 @@ func TestChildRepairMigrationBackfillsIssueTimelines(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if _, err = pool.Exec(ctx, `INSERT INTO repositories(id,name,description) VALUES(71,'a/c','');
+INSERT INTO activity_resources(repository_id,resource,boundary,phase,cursor) VALUES(71,'issues',now(),'catchup','t:700')`); err != nil {
+		t.Fatal(err)
+	}
 	if err = goose.DownToContext(ctx, db, "migrations", 22); err != nil {
 		t.Fatal(err)
+	}
+	var cursor string
+	if err = pool.QueryRow(ctx, `SELECT cursor FROM activity_resources WHERE repository_id=71 AND resource='issues'`).Scan(&cursor); err != nil || cursor != "" {
+		t.Fatalf("rollback cursor=%q err=%v", cursor, err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO repositories(id,name,description) VALUES(70,'a/b','');
 INSERT INTO activity_issues(source_id,repository_id,number,title,state,html_url,created_at,updated_at) VALUES(700,70,1,'i','open','u',now(),now())`); err != nil {
@@ -374,5 +390,43 @@ INSERT INTO activity_issues(source_id,repository_id,number,title,state,html_url,
 	var rows int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM activity_children WHERE repository_id=70 AND resource='issue_timelines' AND parent_id=700 AND parent_number=1 AND NOT complete`).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("timeline rows=%d err=%v", rows, err)
+	}
+}
+
+func TestChangingJobPagesNeedAnotherPass(t *testing.T) {
+	r := newChildRepo(t, "changing-jobs")
+	now := time.Now().UTC().Truncate(time.Second)
+	r.gh.SetWorkflows(r.id, githubapp.Workflow{ID: 1, Name: "ci", UpdatedAt: now})
+	r.gh.SetWorkflowRuns(r.id, githubapp.WorkflowRun{ID: 2, WorkflowID: 1, Status: "completed", CreatedAt: now, UpdatedAt: now})
+	list := make([]githubapp.WorkflowJob, 102)
+	for i := range list {
+		list[i] = githubapp.WorkflowJob{ID: int64(i + 1), RunID: 2, Name: "test", Status: "completed", CreatedAt: now}
+	}
+	r.gh.SetWorkflowJobs(r.id, 2, list...)
+	drain(t, func() error {
+		err := r.deps.SyncActions(context.Background(), r.job, r.fence())
+		if r.requests.take()["jobs"] > 0 {
+			r.gh.SetWorkflowJobs(r.id, 2, list[:101]...)
+		}
+		return err
+	})
+	if n := r.scalar("SELECT count(*) FROM workflow_jobs WHERE repository_id=$1", r.id); n != 101 {
+		t.Fatalf("stored %d jobs after convergence, want 101", n)
+	}
+}
+
+func TestRefreshDuringDeploymentFetch(t *testing.T) {
+	r := newChildRepo(t, "refresh-deploy")
+	now := time.Now().UTC().Truncate(time.Second)
+	r.gh.SetDeployments(r.id, githubapp.Deployment{ID: 4, Environment: "prod", CreatedAt: now, UpdatedAt: now})
+	r.gh.SetDeploymentStatuses(r.id, 4, githubapp.DeploymentStatus{ID: 5, State: "success", CreatedAt: now, UpdatedAt: now})
+	r.syncDeployments()
+	r.requests.take()
+	r.poll()
+	var once sync.Once
+	fence := txFence{pool: r.pool, before: func() { once.Do(func() { signalActivity(t, r.env, r.id, false) }) }}
+	drain(t, func() error { return r.deps.SyncDeployments(context.Background(), r.job, fence) })
+	if n := r.requests.take()["statuses"]; n != 1 {
+		t.Fatalf("refresh made %d status requests, want 1", n)
 	}
 }

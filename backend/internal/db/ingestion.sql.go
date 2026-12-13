@@ -291,22 +291,6 @@ func (q *Queries) GetSyncRepository(ctx context.Context, id int64) (GetSyncRepos
 	return i, err
 }
 
-const hasActivityIssue = `-- name: HasActivityIssue :one
-SELECT EXISTS(SELECT 1 FROM activity_issues WHERE repository_id=$1 AND source_id=$2)
-`
-
-type HasActivityIssueParams struct {
-	RepositoryID int64
-	SourceID     int64
-}
-
-func (q *Queries) HasActivityIssue(ctx context.Context, arg HasActivityIssueParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasActivityIssue, arg.RepositoryID, arg.SourceID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const hasEligibleSelection = `-- name: HasEligibleSelection :one
 SELECT EXISTS (
  SELECT 1 FROM selections s JOIN repositories r ON r.id = s.repository_id
@@ -338,11 +322,14 @@ func (q *Queries) HasReviewChild(ctx context.Context, arg HasReviewChildParams) 
 }
 
 const isActivityScanStable = `-- name: IsActivityScanStable :one
-SELECT COALESCE($1::boolean OR previous_scan=current_scan
+SELECT (COALESCE($1::boolean OR previous_scan=current_scan
  OR ($2::boolean AND NOT EXISTS (
    SELECT 1 FROM workflows w WHERE w.repository_id=activity_resources.repository_id AND NOT (w.source_id=ANY(activity_resources.current_scan))
- )), false)::boolean AS stable FROM activity_resources
-WHERE activity_resources.repository_id=$3 AND resource=$4
+ )), false) AND (activity_resources.resource <> 'actions' OR $2::boolean OR NOT EXISTS (
+   SELECT 1 FROM activity_children c WHERE c.repository_id=activity_resources.repository_id
+    AND c.resource='actions_jobs' AND NOT c.complete AND c.parent_id=ANY(activity_resources.current_scan)
+ )))::boolean AS stable FROM activity_resources
+WHERE activity_resources.repository_id=$3 AND activity_resources.resource=$4
 `
 
 type IsActivityScanStableParams struct {
@@ -449,15 +436,15 @@ func (q *Queries) ListChildRepairStates(ctx context.Context, arg ListChildRepair
 }
 
 const listDueIssueTimelines = `-- name: ListDueIssueTimelines :many
-SELECT c.parent_id,c.parent_number,c.dirty_generation,i.updated_at
-FROM activity_children c
-JOIN activity_issues i ON i.repository_id=c.repository_id AND i.source_id=c.parent_id
-WHERE c.repository_id=$1 AND c.resource='issue_timelines' AND c.parent_id > $2::bigint
+SELECT i.source_id AS parent_id,i.number AS parent_number,COALESCE(c.dirty_generation,0)::bigint AS dirty_generation,i.updated_at
+FROM activity_issues i
+LEFT JOIN activity_children c ON c.repository_id=i.repository_id AND c.parent_id=i.source_id AND c.resource='issue_timelines'
+WHERE i.repository_id=$1 AND i.source_id > $2::bigint
  AND (i.state='open' OR i.created_at >= $3::timestamptz OR i.updated_at >= $3::timestamptz
    OR i.closed_at >= $3::timestamptz)
  AND (NOT c.complete OR c.dirty_generation > c.processed_generation OR c.repair_epoch < $4::bigint
    OR c.repair_due_at IS NULL OR c.repair_due_at <= $5::timestamptz)
-ORDER BY c.parent_id
+ORDER BY i.source_id
 LIMIT $6::int
 `
 
@@ -565,6 +552,35 @@ func (q *Queries) ListStaleReviewChildren(ctx context.Context, arg ListStaleRevi
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSurvivingIssues = `-- name: ListSurvivingIssues :many
+SELECT source_id FROM activity_issues WHERE repository_id=$1 AND source_id=ANY($2::bigint[])
+`
+
+type ListSurvivingIssuesParams struct {
+	RepositoryID int64
+	Ids          []int64
+}
+
+func (q *Queries) ListSurvivingIssues(ctx context.Context, arg ListSurvivingIssuesParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listSurvivingIssues, arg.RepositoryID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var source_id int64
+		if err := rows.Scan(&source_id); err != nil {
+			return nil, err
+		}
+		items = append(items, source_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -856,12 +872,14 @@ func (q *Queries) ReopenReviewChild(ctx context.Context, arg ReopenReviewChildPa
 
 const requestChildRepair = `-- name: RequestChildRepair :exec
 UPDATE activity_resources SET repair_epoch=repair_epoch+1,
+ generation=generation+CASE WHEN phase='current' THEN 0 ELSE 1 END,
  rescan_requested=rescan_requested OR (phase <> 'current' AND (scan_started_at IS NOT NULL OR cursor <> ''))
 WHERE repository_id=$1 AND resource IN ('actions','deployments','issues')
 `
 
 // A manual refresh: every stored child of these streams is fetched again. A traversal already under way replays, since
 // it may be past the parents whose children are now stale. The caller holds the checkpoint locks.
+// Invalidate even a first page still in flight, before it has a cursor or start time.
 func (q *Queries) RequestChildRepair(ctx context.Context, repositoryID int64) error {
 	_, err := q.db.Exec(ctx, requestChildRepair, repositoryID)
 	return err

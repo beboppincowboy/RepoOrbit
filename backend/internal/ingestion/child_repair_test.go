@@ -10,7 +10,7 @@ import (
 
 func TestChildNeedsFetch(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
-	fresh := childState{found: true, complete: true, version: "v1", dirty: 2, processed: 2, epoch: 1, due: now.Add(time.Hour)}
+	fresh := childState{complete: true, version: "v1", dirty: 2, processed: 2, epoch: 1, due: now.Add(time.Hour)}
 	for _, tc := range []struct {
 		name    string
 		change  func(*childState)
@@ -134,7 +134,7 @@ func TestDeliveryPageSkipsUnchangedParents(t *testing.T) {
 	}
 	for _, stillActive := range []bool{false, true} {
 		plan := func(_ context.Context, resource string, ids []int64) (childPlan, error) {
-			p := childPlan{now: now, states: map[int64]childState{1: {found: true, complete: true, version: versions[resource], due: now.Add(time.Hour)}}}
+			p := childPlan{now: now, states: map[int64]childState{1: {complete: true, version: versions[resource], due: now.Add(time.Hour)}}}
 			if resource == childDeploymentStatuses {
 				p.stillActive = map[int64]bool{1: stillActive}
 			}

@@ -97,12 +97,12 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if page.plan, err = d.childPlanner(repoID)(ctx, childIssueTimelines, ids); err != nil {
 			return issuePage{}, err
 		}
-		var due []githubapp.Issue
+		var dueIDs []int64
 		var numbers []int64
 		for _, issue := range eligible {
 			// An open issue is in the sweep's scope but is not by itself a reason to read its timeline again.
 			if page.plan.needs(issue.ID, timeVersion(issue.UpdatedAt), false) {
-				due = append(due, issue)
+				dueIDs = append(dueIDs, issue.ID)
 				numbers = append(numbers, issue.Number)
 			}
 		}
@@ -110,9 +110,9 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if linkErr != nil {
 			return issuePage{}, linkErr
 		}
-		page.timelines = make(map[int64]timelineResult, len(due))
+		page.timelines = make(map[int64]timelineResult, len(dueIDs))
 		for i, result := range results {
-			page.timelines[due[i].ID] = result
+			page.timelines[dueIDs[i]] = result
 		}
 		return page, nil
 	}, func(tx pgx.Tx, page issuePage) error {

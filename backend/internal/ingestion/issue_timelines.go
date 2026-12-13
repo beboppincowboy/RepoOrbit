@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,7 +126,7 @@ func (d *Deps) sweepIssueTimelines(ctx context.Context, job jobs.Job, fence jobs
 		numbers := make([]int64, len(page.rows))
 		for i, row := range page.rows {
 			numbers[i] = row.ParentNumber
-			page.plan.states[row.ParentID] = childState{found: true, dirty: row.DirtyGeneration}
+			page.plan.states[row.ParentID] = childState{dirty: row.DirtyGeneration}
 		}
 		page.results, err = d.fetchTimelines(ctx, token, repo.FullName, numbers)
 		return page, err
@@ -141,13 +143,13 @@ func (d *Deps) sweepIssueTimelines(ctx context.Context, job jobs.Job, fence jobs
 		if stored.Cursor != cursor || stored.Generation != generation {
 			return errRace
 		}
+		// A signed deletion may have removed issues while their timelines were read.
+		ids, err := q.ListSurvivingIssues(ctx, db.ListSurvivingIssuesParams{RepositoryID: repoID, Ids: slices.Collect(maps.Keys(page.plan.states))})
+		if err != nil {
+			return err
+		}
 		for i, row := range page.rows {
-			// A signed deletion may have removed the issue while its timeline was read.
-			exists, err := q.HasActivityIssue(ctx, db.HasActivityIssueParams{RepositoryID: repoID, SourceID: row.ParentID})
-			if err != nil {
-				return err
-			}
-			if !exists {
+			if !slices.Contains(ids, row.ParentID) {
 				continue
 			}
 			if err := commitIssueTimeline(ctx, tx, page.plan, repoID, row.ParentID, row.ParentNumber, row.UpdatedAt.Time, page.results[i]); err != nil {

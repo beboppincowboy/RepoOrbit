@@ -20,6 +20,7 @@ WHERE NOT r.is_demo
 ON CONFLICT DO NOTHING;
 
 -- +goose Down
+UPDATE activity_resources SET cursor='' WHERE resource='issues' AND cursor LIKE 't:%';
 DELETE FROM activity_children WHERE resource IN ('actions_jobs', 'deployment_statuses', 'issue_timelines');
 ALTER TABLE activity_children
  DROP COLUMN repair_due_at,
