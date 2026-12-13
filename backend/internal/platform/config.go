@@ -10,19 +10,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config is loaded once at startup by LoadConfig. Demo is true when no GitHub credentials are set.
 // Each field names its environment variable.
 type Config struct {
-	ChildPerCredential int    // CHILD_FETCH_PER_CREDENTIAL, default 2
-	ChildGlobal        int    // CHILD_FETCH_GLOBAL, default 8
-	DatabaseURL        string // DATABASE_URL, required
-	ListenAddr         string // API_ADDR, default ":8080"
-	MetricsAddr        string // METRICS_ADDR, empty disables the internal listener
-	Demo               bool
-	ClientID           string // GITHUB_CLIENT_ID; with ClientSecret, both or neither
-	ClientSecret       string // GITHUB_CLIENT_SECRET
+	ChildPerCredential int // CHILD_FETCH_PER_CREDENTIAL, default 2
+	ChildGlobal        int // CHILD_FETCH_GLOBAL, default 8
+	// ChildRepairWindow is CHILD_REPAIR_WINDOW, a duration from 6h to 24h, default 12h: how long ingestion trusts the
+	// fetched children of an unchanged parent.
+	ChildRepairWindow time.Duration
+	DatabaseURL       string // DATABASE_URL, required
+	ListenAddr        string // API_ADDR, default ":8080"
+	MetricsAddr       string // METRICS_ADDR, empty disables the internal listener
+	Demo              bool
+	ClientID          string // GITHUB_CLIENT_ID; with ClientSecret, both or neither
+	ClientSecret      string // GITHUB_CLIENT_SECRET
 	// GitHubURL and GitHubAPIURL are configurable so tests and local development can use a fake GitHub.
 	GitHubURL    string // GITHUB_URL, default https://github.com
 	GitHubAPIURL string // GITHUB_API_URL, default https://api.github.com
@@ -64,6 +68,11 @@ func LoadConfig() (Config, error) {
 		}
 		*setting.target = n
 	}
+	window, err := time.ParseDuration(envOr("CHILD_REPAIR_WINDOW", "12h"))
+	if err != nil || window < 6*time.Hour || window > 24*time.Hour {
+		return Config{}, fmt.Errorf("CHILD_REPAIR_WINDOW must be a duration from 6h to 24h")
+	}
+	cfg.ChildRepairWindow = window
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}

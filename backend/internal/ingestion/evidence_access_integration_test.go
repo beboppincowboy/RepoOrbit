@@ -48,7 +48,7 @@ func (a *accessDouble) RepositoryInstallation(context.Context, *rsa.PrivateKey, 
 	return a.installations[min(a.lookups, len(a.installations))-1], nil
 }
 
-func (a *accessDouble) FetchIssuesCursor(context.Context, string, string, string) ([]githubapp.Issue, string, error) {
+func (a *accessDouble) FetchIssuesCursor(context.Context, string, string, string, time.Time) ([]githubapp.Issue, string, error) {
 	a.pages++
 	now := time.Now().UTC()
 	return []githubapp.Issue{{ID: 11, Number: 1, Title: "t", State: "open", CreatedAt: now, UpdatedAt: now}}, "", nil
@@ -176,7 +176,7 @@ type leakyIssues struct {
 	tokens []string
 }
 
-func (l *leakyIssues) FetchIssuesCursor(_ context.Context, token, fullName, _ string) ([]githubapp.Issue, string, error) {
+func (l *leakyIssues) FetchIssuesCursor(_ context.Context, token, fullName, _ string, _ time.Time) ([]githubapp.Issue, string, error) {
 	l.mu.Lock()
 	l.tokens = append(l.tokens, token)
 	l.mu.Unlock()

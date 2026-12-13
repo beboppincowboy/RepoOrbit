@@ -25,6 +25,7 @@ type WorkflowRun struct {
 	WorkflowID   int64                    `json:"workflow_id"`
 	Name         string                   `json:"name"`
 	RunNumber    int64                    `json:"run_number"`
+	RunAttempt   int64                    `json:"run_attempt"` // counts re-runs, from 1
 	Event        string                   `json:"event"`
 	Status       string                   `json:"status"`
 	Conclusion   string                   `json:"conclusion"`

@@ -284,8 +284,10 @@ type Issue struct {
 }
 
 // FetchIssuesCursor follows GitHub's advertised next link after validating its origin and endpoint.
-// The cursor contains only its query, so a verified repository rename retains the stable identity.
-func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor string) ([]Issue, string, error) {
+// The cursor contains only its query, so a verified repository rename retains the stable identity. An empty cursor
+// starts a listing of the issues updated at or after since (all of them when since is zero); GitHub's next link carries
+// the cutoff to later pages.
+func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor string, since time.Time) ([]Issue, string, error) {
 	parts := strings.Split(fullName, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return nil, "", fmt.Errorf("github: invalid repository")
@@ -296,6 +298,9 @@ func (c *Client) FetchIssuesCursor(ctx context.Context, token, fullName, cursor 
 	}
 	if cursor == "" {
 		cursor = "state=all&per_page=100"
+		if !since.IsZero() {
+			cursor += "&since=" + url.QueryEscape(since.UTC().Format(time.RFC3339))
+		}
 	}
 	params, err := url.ParseQuery(cursor)
 	if err != nil || strings.ContainsAny(cursor, "#\r\n") || params.Get("state") != "all" || !validListOrder(params) {

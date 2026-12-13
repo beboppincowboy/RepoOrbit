@@ -174,7 +174,7 @@ func (q *Queries) GetCrossActionsTotals(ctx context.Context, arg GetCrossActions
 }
 
 const getWorkflowRun = `-- name: GetWorkflowRun :one
-SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers FROM workflow_runs WHERE repository_id = $1 AND source_id = $2
+SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers, run_attempt FROM workflow_runs WHERE repository_id = $1 AND source_id = $2
 `
 
 type GetWorkflowRunParams struct {
@@ -201,6 +201,7 @@ func (q *Queries) GetWorkflowRun(ctx context.Context, arg GetWorkflowRunParams) 
 		&i.RunStartedAt,
 		&i.UpdatedAt,
 		&i.PullRequestNumbers,
+		&i.RunAttempt,
 	)
 	return i, err
 }
@@ -557,7 +558,7 @@ func (q *Queries) ListLinkedPullRequestsForIssue(ctx context.Context, arg ListLi
 }
 
 const listRecentWorkflowRuns = `-- name: ListRecentWorkflowRuns :many
-SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers
+SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers, run_attempt
 FROM workflow_runs
 WHERE repository_id = $1
   AND created_at BETWEEN $2::timestamptz AND $3::timestamptz
@@ -596,6 +597,7 @@ func (q *Queries) ListRecentWorkflowRuns(ctx context.Context, arg ListRecentWork
 			&i.RunStartedAt,
 			&i.UpdatedAt,
 			&i.PullRequestNumbers,
+			&i.RunAttempt,
 		); err != nil {
 			return nil, err
 		}
@@ -609,7 +611,7 @@ func (q *Queries) ListRecentWorkflowRuns(ctx context.Context, arg ListRecentWork
 
 const listWorkflowFailures = `-- name: ListWorkflowFailures :many
 WITH windowed_runs AS (
-  SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers
+  SELECT repository_id, source_id, workflow_id, workflow_name, run_number, event, status, conclusion, head_branch, head_sha, html_url, created_at, run_started_at, updated_at, pull_request_numbers, run_attempt
   FROM workflow_runs
   WHERE repository_id = $1
     AND created_at BETWEEN $2::timestamptz AND $3::timestamptz
@@ -735,7 +737,7 @@ func (q *Queries) ListWorkflowJobs(ctx context.Context, arg ListWorkflowJobsPara
 
 const listWorkflowRunsForPullRequest = `-- name: ListWorkflowRunsForPullRequest :many
 SELECT
-  wr.repository_id, wr.source_id, wr.workflow_id, wr.workflow_name, wr.run_number, wr.event, wr.status, wr.conclusion, wr.head_branch, wr.head_sha, wr.html_url, wr.created_at, wr.run_started_at, wr.updated_at, wr.pull_request_numbers,
+  wr.repository_id, wr.source_id, wr.workflow_id, wr.workflow_name, wr.run_number, wr.event, wr.status, wr.conclusion, wr.head_branch, wr.head_sha, wr.html_url, wr.created_at, wr.run_started_at, wr.updated_at, wr.pull_request_numbers, wr.run_attempt,
   COALESCE(fj.name, '')::text AS failing_job_name,
   COALESCE(fj.html_url, '')::text AS failing_job_url,
   (fj.name IS NOT NULL)::boolean AS has_failing_job
@@ -783,6 +785,7 @@ type ListWorkflowRunsForPullRequestRow struct {
 	RunStartedAt       pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
 	PullRequestNumbers []int64
+	RunAttempt         int64
 	FailingJobName     string
 	FailingJobUrl      string
 	HasFailingJob      bool
@@ -813,6 +816,7 @@ func (q *Queries) ListWorkflowRunsForPullRequest(ctx context.Context, arg ListWo
 			&i.RunStartedAt,
 			&i.UpdatedAt,
 			&i.PullRequestNumbers,
+			&i.RunAttempt,
 			&i.FailingJobName,
 			&i.FailingJobUrl,
 			&i.HasFailingJob,

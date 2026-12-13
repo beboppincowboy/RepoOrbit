@@ -45,7 +45,7 @@ func (f *issueFixture) RepositoryInstallation(context.Context, *rsa.PrivateKey, 
 func (f *issueFixture) wire(d *ingestion.Deps) {
 	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
 }
-func (f *issueFixture) FetchIssuesCursor(_ context.Context, _ string, _ string, cursor string) ([]githubapp.Issue, string, error) {
+func (f *issueFixture) FetchIssuesCursor(_ context.Context, _ string, _ string, cursor string, _ time.Time) ([]githubapp.Issue, string, error) {
 	if f.onFetch != nil {
 		f.onFetch()
 	}

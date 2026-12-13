@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestListCursorsRequireExplicitUpdatedOrder(t *testing.T) {
@@ -36,7 +37,7 @@ func TestListCursorsRequireExplicitUpdatedOrder(t *testing.T) {
 					_, _, err := c.FetchPullRequestsCursor(ctx, "token", "a/b", cursor)
 					return err
 				}
-				_, _, err := c.FetchIssuesCursor(ctx, "token", "a/b", cursor)
+				_, _, err := c.FetchIssuesCursor(ctx, "token", "a/b", cursor, time.Time{})
 				return err
 			}
 			link = ""

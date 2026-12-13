@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const advanceIssueTimelineSweep = `-- name: AdvanceIssueTimelineSweep :exec
+UPDATE activity_resources SET cursor=$1,last_error_code=NULL
+WHERE repository_id=$2 AND resource='issues'
+`
+
+type AdvanceIssueTimelineSweepParams struct {
+	Cursor       string
+	RepositoryID int64
+}
+
+func (q *Queries) AdvanceIssueTimelineSweep(ctx context.Context, arg AdvanceIssueTimelineSweepParams) error {
+	_, err := q.db.Exec(ctx, advanceIssueTimelineSweep, arg.Cursor, arg.RepositoryID)
+	return err
+}
+
 const beginActivityConfirmation = `-- name: BeginActivityConfirmation :exec
 UPDATE activity_resources SET phase='catchup',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}'
 WHERE repository_id=$1 AND resource=$2
@@ -26,6 +41,97 @@ func (q *Queries) BeginActivityConfirmation(ctx context.Context, arg BeginActivi
 	return err
 }
 
+const commitRepairedChild = `-- name: CommitRepairedChild :exec
+INSERT INTO activity_children(repository_id,resource,parent_id,parent_number,parent_version,complete,processed_generation,repair_epoch,repair_due_at,previous_scan,watermark,last_success_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::bigint[],$11,$11)
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
+ parent_number=EXCLUDED.parent_number,parent_version=EXCLUDED.parent_version,complete=EXCLUDED.complete,
+ processed_generation=GREATEST(activity_children.processed_generation,EXCLUDED.processed_generation),
+ repair_epoch=GREATEST(activity_children.repair_epoch,EXCLUDED.repair_epoch),
+ repair_due_at=EXCLUDED.repair_due_at,previous_scan=EXCLUDED.previous_scan,watermark=EXCLUDED.watermark,
+ last_success_at=EXCLUDED.last_success_at
+`
+
+type CommitRepairedChildParams struct {
+	RepositoryID        int64
+	Resource            string
+	ParentID            int64
+	ParentNumber        int64
+	ParentVersion       string
+	Complete            bool
+	ProcessedGeneration int64
+	RepairEpoch         int64
+	RepairDueAt         pgtype.Timestamptz
+	Listed              []int64
+	FetchedAt           pgtype.Timestamptz
+}
+
+// One fetch of a parent's children. processed_generation and repair_epoch are the values read before the fetch, so a
+// bump that arrived during it stays pending. dirty_generation is never written here.
+func (q *Queries) CommitRepairedChild(ctx context.Context, arg CommitRepairedChildParams) error {
+	_, err := q.db.Exec(ctx, commitRepairedChild,
+		arg.RepositoryID,
+		arg.Resource,
+		arg.ParentID,
+		arg.ParentNumber,
+		arg.ParentVersion,
+		arg.Complete,
+		arg.ProcessedGeneration,
+		arg.RepairEpoch,
+		arg.RepairDueAt,
+		arg.Listed,
+		arg.FetchedAt,
+	)
+	return err
+}
+
+const deleteIssueTimelineChild = `-- name: DeleteIssueTimelineChild :exec
+DELETE FROM activity_children WHERE repository_id=$1 AND resource='issue_timelines' AND parent_id=$2
+`
+
+type DeleteIssueTimelineChildParams struct {
+	RepositoryID int64
+	ParentID     int64
+}
+
+func (q *Queries) DeleteIssueTimelineChild(ctx context.Context, arg DeleteIssueTimelineChildParams) error {
+	_, err := q.db.Exec(ctx, deleteIssueTimelineChild, arg.RepositoryID, arg.ParentID)
+	return err
+}
+
+const deleteOrphanedDeploymentChildren = `-- name: DeleteOrphanedDeploymentChildren :exec
+DELETE FROM activity_children c
+WHERE c.repository_id=$1 AND c.resource='deployment_statuses'
+ AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.repository_id=c.repository_id AND d.source_id=c.parent_id)
+`
+
+func (q *Queries) DeleteOrphanedDeploymentChildren(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, deleteOrphanedDeploymentChildren, repositoryID)
+	return err
+}
+
+const deleteOrphanedRunChildren = `-- name: DeleteOrphanedRunChildren :exec
+DELETE FROM activity_children c
+WHERE c.repository_id=$1 AND c.resource='actions_jobs'
+ AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.repository_id=c.repository_id AND r.source_id=c.parent_id)
+`
+
+func (q *Queries) DeleteOrphanedRunChildren(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, deleteOrphanedRunChildren, repositoryID)
+	return err
+}
+
+const deleteOrphanedRunJobs = `-- name: DeleteOrphanedRunJobs :exec
+DELETE FROM workflow_jobs j
+WHERE j.repository_id=$1
+ AND NOT EXISTS (SELECT 1 FROM workflow_runs r WHERE r.repository_id=j.repository_id AND r.source_id=j.run_id)
+`
+
+func (q *Queries) DeleteOrphanedRunJobs(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, deleteOrphanedRunJobs, repositoryID)
+	return err
+}
+
 const deleteTemporaryActivityResources = `-- name: DeleteTemporaryActivityResources :exec
 DELETE FROM activity_resources WHERE repository_id=$1 AND resource=ANY($2::text[])
 `
@@ -37,6 +143,22 @@ type DeleteTemporaryActivityResourcesParams struct {
 
 func (q *Queries) DeleteTemporaryActivityResources(ctx context.Context, arg DeleteTemporaryActivityResourcesParams) error {
 	_, err := q.db.Exec(ctx, deleteTemporaryActivityResources, arg.RepositoryID, arg.Resources)
+	return err
+}
+
+const deleteUnlistedRunJobs = `-- name: DeleteUnlistedRunJobs :exec
+DELETE FROM workflow_jobs
+WHERE repository_id=$1 AND run_id=$2 AND NOT (source_id=ANY($3::bigint[]))
+`
+
+type DeleteUnlistedRunJobsParams struct {
+	RepositoryID int64
+	RunID        int64
+	Listed       []int64
+}
+
+func (q *Queries) DeleteUnlistedRunJobs(ctx context.Context, arg DeleteUnlistedRunJobsParams) error {
+	_, err := q.db.Exec(ctx, deleteUnlistedRunJobs, arg.RepositoryID, arg.RunID, arg.Listed)
 	return err
 }
 
@@ -86,6 +208,17 @@ func (q *Queries) FinishActivityScan(ctx context.Context, arg FinishActivityScan
 	return err
 }
 
+const finishIssueTimelineSweep = `-- name: FinishIssueTimelineSweep :exec
+UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,
+ rescan_requested=false,cursor='',last_error_code=NULL
+WHERE repository_id=$1 AND resource='issues'
+`
+
+func (q *Queries) FinishIssueTimelineSweep(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, finishIssueTimelineSweep, repositoryID)
+	return err
+}
+
 const getCredentialThrottle = `-- name: GetCredentialThrottle :one
 SELECT retry_after FROM credential_throttle WHERE user_id = $1
 `
@@ -125,6 +258,23 @@ func (q *Queries) GetPullRequestScan(ctx context.Context, repositoryID int64) (G
 	return i, err
 }
 
+const getRepairEpoch = `-- name: GetRepairEpoch :one
+SELECT repair_epoch FROM activity_resources WHERE repository_id=$1 AND resource=$2
+`
+
+type GetRepairEpochParams struct {
+	RepositoryID int64
+	Resource     string
+}
+
+// The forced-repair flag of a stream; read before its children are fetched.
+func (q *Queries) GetRepairEpoch(ctx context.Context, arg GetRepairEpochParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getRepairEpoch, arg.RepositoryID, arg.Resource)
+	var repair_epoch int64
+	err := row.Scan(&repair_epoch)
+	return repair_epoch, err
+}
+
 const getSyncRepository = `-- name: GetSyncRepository :one
 SELECT is_private, is_demo FROM repositories WHERE id = $1
 `
@@ -139,6 +289,22 @@ func (q *Queries) GetSyncRepository(ctx context.Context, id int64) (GetSyncRepos
 	var i GetSyncRepositoryRow
 	err := row.Scan(&i.IsPrivate, &i.IsDemo)
 	return i, err
+}
+
+const hasActivityIssue = `-- name: HasActivityIssue :one
+SELECT EXISTS(SELECT 1 FROM activity_issues WHERE repository_id=$1 AND source_id=$2)
+`
+
+type HasActivityIssueParams struct {
+	RepositoryID int64
+	SourceID     int64
+}
+
+func (q *Queries) HasActivityIssue(ctx context.Context, arg HasActivityIssueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActivityIssue, arg.RepositoryID, arg.SourceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const hasEligibleSelection = `-- name: HasEligibleSelection :one
@@ -196,6 +362,152 @@ func (q *Queries) IsActivityScanStable(ctx context.Context, arg IsActivityScanSt
 	var stable bool
 	err := row.Scan(&stable)
 	return stable, err
+}
+
+const listActiveDeployments = `-- name: ListActiveDeployments :many
+SELECT source_id FROM deployments
+WHERE repository_id=$1 AND source_id=ANY($2::bigint[])
+ AND state IN ('', 'queued', 'pending', 'in_progress', 'waiting')
+`
+
+type ListActiveDeploymentsParams struct {
+	RepositoryID int64
+	Ids          []int64
+}
+
+// Deployments GitHub can still move to another state without the deployment itself changing.
+func (q *Queries) ListActiveDeployments(ctx context.Context, arg ListActiveDeploymentsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listActiveDeployments, arg.RepositoryID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var source_id int64
+		if err := rows.Scan(&source_id); err != nil {
+			return nil, err
+		}
+		items = append(items, source_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChildRepairStates = `-- name: ListChildRepairStates :many
+SELECT parent_id,parent_version,complete,dirty_generation,processed_generation,repair_epoch,repair_due_at,previous_scan
+FROM activity_children
+WHERE repository_id=$1 AND resource=$2 AND parent_id=ANY($3::bigint[])
+`
+
+type ListChildRepairStatesParams struct {
+	RepositoryID int64
+	Resource     string
+	ParentIds    []int64
+}
+
+type ListChildRepairStatesRow struct {
+	ParentID            int64
+	ParentVersion       string
+	Complete            bool
+	DirtyGeneration     int64
+	ProcessedGeneration int64
+	RepairEpoch         int64
+	RepairDueAt         pgtype.Timestamptz
+	PreviousScan        []int64
+}
+
+func (q *Queries) ListChildRepairStates(ctx context.Context, arg ListChildRepairStatesParams) ([]ListChildRepairStatesRow, error) {
+	rows, err := q.db.Query(ctx, listChildRepairStates, arg.RepositoryID, arg.Resource, arg.ParentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChildRepairStatesRow
+	for rows.Next() {
+		var i ListChildRepairStatesRow
+		if err := rows.Scan(
+			&i.ParentID,
+			&i.ParentVersion,
+			&i.Complete,
+			&i.DirtyGeneration,
+			&i.ProcessedGeneration,
+			&i.RepairEpoch,
+			&i.RepairDueAt,
+			&i.PreviousScan,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueIssueTimelines = `-- name: ListDueIssueTimelines :many
+SELECT c.parent_id,c.parent_number,c.dirty_generation,i.updated_at
+FROM activity_children c
+JOIN activity_issues i ON i.repository_id=c.repository_id AND i.source_id=c.parent_id
+WHERE c.repository_id=$1 AND c.resource='issue_timelines' AND c.parent_id > $2::bigint
+ AND (i.state='open' OR i.created_at >= $3::timestamptz OR i.updated_at >= $3::timestamptz
+   OR i.closed_at >= $3::timestamptz)
+ AND (NOT c.complete OR c.dirty_generation > c.processed_generation OR c.repair_epoch < $4::bigint
+   OR c.repair_due_at IS NULL OR c.repair_due_at <= $5::timestamptz)
+ORDER BY c.parent_id
+LIMIT $6::int
+`
+
+type ListDueIssueTimelinesParams struct {
+	RepositoryID int64
+	AfterID      int64
+	Boundary     pgtype.Timestamptz
+	RepairEpoch  int64
+	Now          pgtype.Timestamptz
+	RowLimit     int32
+}
+
+type ListDueIssueTimelinesRow struct {
+	ParentID        int64
+	ParentNumber    int64
+	DirtyGeneration int64
+	UpdatedAt       pgtype.Timestamptz
+}
+
+// Stored open or in-boundary issues whose timeline needs a read, whether or not an issue page still lists them.
+func (q *Queries) ListDueIssueTimelines(ctx context.Context, arg ListDueIssueTimelinesParams) ([]ListDueIssueTimelinesRow, error) {
+	rows, err := q.db.Query(ctx, listDueIssueTimelines,
+		arg.RepositoryID,
+		arg.AfterID,
+		arg.Boundary,
+		arg.RepairEpoch,
+		arg.Now,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueIssueTimelinesRow
+	for rows.Next() {
+		var i ListDueIssueTimelinesRow
+		if err := rows.Scan(
+			&i.ParentID,
+			&i.ParentNumber,
+			&i.DirtyGeneration,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEligibleSelectors = `-- name: ListEligibleSelectors :many
@@ -312,6 +624,24 @@ func (q *Queries) LockEligibleSelection(ctx context.Context, arg LockEligibleSel
 	return user_id, err
 }
 
+const lockIssueScan = `-- name: LockIssueScan :one
+SELECT phase,cursor,generation FROM activity_resources
+WHERE repository_id=$1 AND resource='issues' FOR UPDATE
+`
+
+type LockIssueScanRow struct {
+	Phase      string
+	Cursor     string
+	Generation int64
+}
+
+func (q *Queries) LockIssueScan(ctx context.Context, repositoryID int64) (LockIssueScanRow, error) {
+	row := q.db.QueryRow(ctx, lockIssueScan, repositoryID)
+	var i LockIssueScanRow
+	err := row.Scan(&i.Phase, &i.Cursor, &i.Generation)
+	return i, err
+}
+
 const lockPullRequestScan = `-- name: LockPullRequestScan :one
 SELECT phase,cursor,generation,previous_scan,watermark FROM activity_resources
 WHERE repository_id=$1 AND resource='pull_requests' FOR UPDATE
@@ -336,6 +666,58 @@ func (q *Queries) LockPullRequestScan(ctx context.Context, repositoryID int64) (
 		&i.Watermark,
 	)
 	return i, err
+}
+
+const markChildIncomplete = `-- name: MarkChildIncomplete :exec
+INSERT INTO activity_children(repository_id,resource,parent_id,parent_number)
+VALUES($1,$2,$3,$4)
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET complete=false
+`
+
+type MarkChildIncompleteParams struct {
+	RepositoryID int64
+	Resource     string
+	ParentID     int64
+	ParentNumber int64
+}
+
+// A skipped child fetch: keep what is stored and try again.
+func (q *Queries) MarkChildIncomplete(ctx context.Context, arg MarkChildIncompleteParams) error {
+	_, err := q.db.Exec(ctx, markChildIncomplete,
+		arg.RepositoryID,
+		arg.Resource,
+		arg.ParentID,
+		arg.ParentNumber,
+	)
+	return err
+}
+
+const markDeploymentStatusesDirty = `-- name: MarkDeploymentStatusesDirty :exec
+INSERT INTO activity_children(repository_id,resource,parent_id,parent_number,dirty_generation)
+SELECT a.repository_id,'deployment_statuses',t.id,t.id,1
+FROM activity_resources a
+CROSS JOIN LATERAL (
+ SELECT $1::bigint AS id
+ UNION
+ SELECT d.source_id FROM deployments d
+ WHERE d.repository_id=a.repository_id AND d.state='success'
+  AND d.environment=COALESCE(NULLIF($2::text,''),
+   (SELECT e.environment FROM deployments e WHERE e.repository_id=a.repository_id AND e.source_id=$1::bigint))
+) t
+WHERE a.repository_id=$3 AND a.resource='deployments'
+ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET dirty_generation=activity_children.dirty_generation+1
+`
+
+type MarkDeploymentStatusesDirtyParams struct {
+	DeploymentID int64
+	Environment  string
+	RepositoryID int64
+}
+
+// A deployment status changes its deployment and can turn earlier successful deployments of the environment inactive.
+func (q *Queries) MarkDeploymentStatusesDirty(ctx context.Context, arg MarkDeploymentStatusesDirtyParams) error {
+	_, err := q.db.Exec(ctx, markDeploymentStatusesDirty, arg.DeploymentID, arg.Environment, arg.RepositoryID)
+	return err
 }
 
 const markPullRequestFullScan = `-- name: MarkPullRequestFullScan :exec
@@ -472,6 +854,19 @@ func (q *Queries) ReopenReviewChild(ctx context.Context, arg ReopenReviewChildPa
 	return result.RowsAffected(), nil
 }
 
+const requestChildRepair = `-- name: RequestChildRepair :exec
+UPDATE activity_resources SET repair_epoch=repair_epoch+1,
+ rescan_requested=rescan_requested OR (phase <> 'current' AND (scan_started_at IS NOT NULL OR cursor <> ''))
+WHERE repository_id=$1 AND resource IN ('actions','deployments','issues')
+`
+
+// A manual refresh: every stored child of these streams is fetched again. A traversal already under way replays, since
+// it may be past the parents whose children are now stale. The caller holds the checkpoint locks.
+func (q *Queries) RequestChildRepair(ctx context.Context, repositoryID int64) error {
+	_, err := q.db.Exec(ctx, requestChildRepair, repositoryID)
+	return err
+}
+
 const reviewChildNeedsRegistration = `-- name: ReviewChildNeedsRegistration :one
 SELECT NOT EXISTS (
  SELECT 1 FROM activity_children WHERE repository_id=$1 AND resource='reviews' AND parent_id=$2
@@ -517,6 +912,22 @@ type SetCredentialThrottleParams struct {
 // Keeps the later time: an earlier retry-after never shortens a pause another job kind recorded.
 func (q *Queries) SetCredentialThrottle(ctx context.Context, arg SetCredentialThrottleParams) error {
 	_, err := q.db.Exec(ctx, setCredentialThrottle, arg.UserID, arg.RetryAfter)
+	return err
+}
+
+const startIssueTimelineSweep = `-- name: StartIssueTimelineSweep :exec
+UPDATE activity_resources SET phase='catchup',page=1,cursor=$1,previous_scan=NULL
+WHERE repository_id=$2 AND resource='issues' AND phase='current'
+`
+
+type StartIssueTimelineSweepParams struct {
+	Cursor       string
+	RepositoryID int64
+}
+
+// Only a converged stream sweeps; one that still owes a listing pass sweeps when that pass converges.
+func (q *Queries) StartIssueTimelineSweep(ctx context.Context, arg StartIssueTimelineSweepParams) error {
+	_, err := q.db.Exec(ctx, startIssueTimelineSweep, arg.Cursor, arg.RepositoryID)
 	return err
 }
 

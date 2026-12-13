@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestFetchIssuesPage(t *testing.T) {
@@ -22,7 +23,7 @@ func TestFetchIssuesPage(t *testing.T) {
 	}))
 	defer server.Close()
 	c := New("", "", "", server.URL, "")
-	issues, next, err := c.FetchIssuesCursor(context.Background(), "test-token", "example/project", "state=all&per_page=100&page=2")
+	issues, next, err := c.FetchIssuesCursor(context.Background(), "test-token", "example/project", "state=all&per_page=100&page=2", time.Time{})
 	if err != nil || next != "state=all&page=3" || len(issues) != 2 {
 		t.Fatalf("issues=%+v next=%v err=%v", issues, next, err)
 	}
@@ -35,7 +36,7 @@ func TestFetchIssuesPageRejectsNull(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`null`)) }))
 	defer server.Close()
 	c := New("", "", "", server.URL, "")
-	if _, _, err := c.FetchIssuesCursor(context.Background(), "token", "example/project", ""); err == nil {
+	if _, _, err := c.FetchIssuesCursor(context.Background(), "token", "example/project", "", time.Time{}); err == nil {
 		t.Fatal("null is not a completed issue page")
 	}
 }
@@ -58,7 +59,7 @@ func TestIssueCursorFollowsAndValidatesNextLink(t *testing.T) {
 			}))
 			defer server.Close()
 			c := New("", "", "", server.URL, "")
-			_, cursor, err := c.FetchIssuesCursor(context.Background(), "token", "a/b", "")
+			_, cursor, err := c.FetchIssuesCursor(context.Background(), "token", "a/b", "", time.Time{})
 			if unsafe {
 				if err == nil {
 					t.Fatal("accepted foreign pagination link")
@@ -68,10 +69,30 @@ func TestIssueCursorFollowsAndValidatesNextLink(t *testing.T) {
 			if err != nil || cursor != "state=all&per_page=100&page=2" {
 				t.Fatalf("cursor=%q err=%v", cursor, err)
 			}
-			_, next, err := c.FetchIssuesCursor(context.Background(), "token", "a/b", cursor)
+			_, next, err := c.FetchIssuesCursor(context.Background(), "token", "a/b", cursor, time.Time{})
 			if err != nil || next != "" {
 				t.Fatalf("next=%q err=%v", next, err)
 			}
 		})
+	}
+}
+
+// Only the first request of a listing adds the cutoff; a saved cursor already carries it.
+func TestIssuesCursorSendsSinceOnFirstPageOnly(t *testing.T) {
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("since"))
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+	c := New("id", "secret", server.URL, server.URL, "")
+	since := time.Date(2026, 1, 2, 4, 4, 5, 9, time.FixedZone("x", 3600))
+	for _, cursor := range []string{"", "state=all&per_page=100&page=2"} {
+		if _, _, err := c.FetchIssuesCursor(context.Background(), "token", "a/b", cursor, since); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(queries) != 2 || queries[0] != "2026-01-02T03:04:05Z" || queries[1] != "" {
+		t.Fatalf("since parameters = %q", queries)
 	}
 }

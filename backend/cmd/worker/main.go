@@ -80,7 +80,7 @@ func run(ctx context.Context, addr string) error {
 		}
 		clock := jobs.SystemClock{}
 		worker := &jobs.Worker{Pool: pool, Clock: clock, Metrics: workerMetrics}
-		deps := &ingestion.Deps{ChildPool: ingestion.NewChildPool(cfg.ChildPerCredential, cfg.ChildGlobal), Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey), Sources: ingestion.GitHubSources(gh)}
+		deps := &ingestion.Deps{ChildPool: ingestion.NewChildPool(cfg.ChildPerCredential, cfg.ChildGlobal), ChildRepairWindow: cfg.ChildRepairWindow, Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey), Sources: ingestion.GitHubSources(gh)}
 		if err := deps.Validate(); err != nil {
 			return platform.Startup("ingestion", err)
 		}

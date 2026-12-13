@@ -217,11 +217,17 @@ func signalReviewChild(ctx context.Context, tx pgx.Tx, repoID, parentID int64, n
 
 const CodePermissionDenied = "permission_denied"
 
-// SignalActivity is the reconciliation entry point for polling and the Refresh action. It
+// SignalActivity is the entry point of the Refresh action: a signal that also forces every stored child history to be
+// read again, so deletions GitHub does not announce show at once.
+func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time) (ActivityOutcome, error) {
+	return signalActivity(ctx, tx, repoID, now, true)
+}
+
+// signalActivity is the reconciliation entry point for polling and the Refresh action. It
 // reopens every caught-up stream for another catch-up scan from the retained boundary (a stream still
 // backfilling or catching up already rescans, so it is left alone) and enqueues the stream jobs. It never
 // revives dead work and never moves a deferred or paused job's run time earlier, so throttling holds.
-func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time) (ActivityOutcome, error) {
+func signalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time, forceRepair bool) (ActivityOutcome, error) {
 	ok, err := db.New(tx).HasEligibleSelection(ctx, repoID)
 	if err != nil || !ok {
 		return ActivityIneligible, err
@@ -234,6 +240,12 @@ func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time)
 	// the checkpoints first here could deadlock with them.
 	if err = RequestActivity(ctx, tx, repoID, now); err != nil {
 		return "", err
+	}
+	// Before reopening, so only a traversal already under way is told to replay.
+	if forceRepair {
+		if err = db.New(tx).RequestChildRepair(ctx, repoID); err != nil {
+			return "", err
+		}
 	}
 	if err = reopenActivityResources(ctx, tx, repoID, allActivityResources, false); err != nil {
 		return "", err

@@ -257,7 +257,7 @@ func (d SchedulerDeps) pollActivity(ctx context.Context, now time.Time) error {
 		}
 		for _, id := range ids {
 			at := now.Add(spread(MetadataPollInterval, d.Rand))
-			if _, err := SignalActivity(ctx, tx, id, at); err != nil {
+			if _, err := signalActivity(ctx, tx, id, at, false); err != nil {
 				return err
 			}
 			for _, kind := range activityParentKinds {

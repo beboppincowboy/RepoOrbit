@@ -65,6 +65,9 @@ func applyDeletion(ctx context.Context, tx pgx.Tx, repoID int64, event, action s
 		if p.Issue.Number <= 0 {
 			return errWebhookPayload{}
 		}
+		if err := db.New(tx).DeleteIssueTimelineChild(ctx, db.DeleteIssueTimelineChildParams{RepositoryID: repoID, ParentID: id}); err != nil {
+			return err
+		}
 		for _, stmt := range []struct {
 			sql  string
 			args []any

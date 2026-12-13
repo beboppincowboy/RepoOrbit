@@ -59,7 +59,9 @@ type RepositoryAccessSource interface {
 
 // IssueSource lists one page of a repository's issues.
 type IssueSource interface {
-	FetchIssuesCursor(ctx context.Context, token, fullName, cursor string) ([]githubapp.Issue, string, error)
+	// FetchIssuesCursor lists issues updated at or after since; a zero since lists them all. A later page's cursor
+	// carries the cutoff.
+	FetchIssuesCursor(ctx context.Context, token, fullName, cursor string, since time.Time) ([]githubapp.Issue, string, error)
 }
 
 // IssueTimelineSource reads the pull requests linked from one issue's timeline.
@@ -134,8 +136,11 @@ func GitHubSources(c *githubapp.Client) Sources {
 
 // Deps are the collaborators of the metadata refresh handler.
 type Deps struct {
-	ChildPool               *ChildPool
-	childPoolOnce           sync.Once
+	ChildPool     *ChildPool
+	childPoolOnce sync.Once
+	// ChildRepairWindow is how long an unchanged parent's fetched children are trusted; zero means
+	// DefaultChildRepairWindow.
+	ChildRepairWindow       time.Duration
 	Pool                    *pgxpool.Pool
 	GitHub                  RepoFetcher
 	Tokens                  TokenSource

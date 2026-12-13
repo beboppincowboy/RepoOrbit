@@ -51,7 +51,7 @@ func TestListingsFilterAndOrderByUpdateTime(t *testing.T) {
 	issueIDs := func(cursor string) (ids []int64) {
 		t.Helper()
 		for {
-			items, next, err := c.FetchIssuesCursor(ctx, "token", "alice/project", cursor)
+			items, next, err := c.FetchIssuesCursor(ctx, "token", "alice/project", cursor, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
