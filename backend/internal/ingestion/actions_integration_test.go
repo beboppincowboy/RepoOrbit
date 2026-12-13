@@ -143,7 +143,7 @@ func TestIssueTimelineAndPullRequestHeadAreStored(t *testing.T) {
 		t.Fatalf("sha=%q number=%d err=%v", sha, number, err)
 	}
 	// A timeline that fails for one issue (e.g. deleted) keeps its stored links and does not block the page.
-	e.deps.GitHub = missingTimeline{e.deps.GitHub.(*githubapp.Client)}
+	e.deps.IssueTimelines = missingTimeline{}
 	signalActivity(t, e, id, false)
 	drain(t, func() error { return e.deps.SyncIssues(ctx, job, e.fence()) })
 	var links int
@@ -153,7 +153,7 @@ func TestIssueTimelineAndPullRequestHeadAreStored(t *testing.T) {
 	}
 }
 
-type missingTimeline struct{ *githubapp.Client }
+type missingTimeline struct{}
 
 func (missingTimeline) FetchIssueTimelinePRLinks(context.Context, string, string, int64) ([]githubapp.IssuePRLink, error) {
 	return nil, &githubapp.APIError{Status: 404}

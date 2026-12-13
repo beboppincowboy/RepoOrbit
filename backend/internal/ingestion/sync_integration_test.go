@@ -30,8 +30,20 @@ type issueFixture struct {
 	onFetch         func()
 }
 
+// FetchRepo is the fixture's live repository read: the evidence handlers' access check runs the production decision
+// on it. With flip, the repository reads as private from the second read on; with no installation that is a denial.
 func (f *issueFixture) FetchRepo(context.Context, string, int64) (githubapp.Repo, error) {
-	return githubapp.Repo{ID: 70, FullName: "a/b"}, nil
+	f.accesses++
+	return githubapp.Repo{ID: 70, FullName: "a/b", HasPullRequests: f.hasPullRequests, Private: f.flip && f.accesses >= 2}, nil
+}
+
+func (f *issueFixture) RepositoryInstallation(context.Context, *rsa.PrivateKey, string) (int64, error) {
+	return 0, nil
+}
+
+// wire makes the fixture the GitHub of every issue collaborator. It has no issue timelines, so stored links stay.
+func (f *issueFixture) wire(d *ingestion.Deps) {
+	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
 }
 func (f *issueFixture) FetchIssuesCursor(_ context.Context, _ string, _ string, cursor string) ([]githubapp.Issue, string, error) {
 	if f.onFetch != nil {
@@ -69,8 +81,7 @@ func TestIssueBackfillAndVisibilityFence(t *testing.T) {
 			old := now.Add(-365 * 24 * time.Hour)
 			pr := json.RawMessage(`{}`)
 			fixture := &issueFixture{flip: flip, pages: map[int][]githubapp.Issue{1: {{ID: 11, Number: 1, Title: "new", State: "open", CreatedAt: now, UpdatedAt: now}, {ID: 99, PullRequest: &pr}}, 2: {{ID: 12, Number: 2, Title: "old open", State: "open", CreatedAt: old, UpdatedAt: old}}}}
-			e.deps.GitHub = fixture
-			e.deps.Access = fixture
+			fixture.wire(e.deps)
 			for i := 0; i < 7; i++ {
 				err = e.deps.SyncIssues(ctx, jobs.Job{Key: "repo:70"}, txFence{pool: e.pool})
 				if flip {
@@ -120,8 +131,7 @@ func TestIssueResumeReconcilesChangedPagesAndRejectsLostClaim(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	fixture := &issueFixture{pages: map[int][]githubapp.Issue{1: {{ID: 11, Number: 1, Title: "original", State: "open", CreatedAt: now, UpdatedAt: now}}, 2: {{ID: 12, Number: 2, Title: "second", State: "open", CreatedAt: now, UpdatedAt: now}}}}
-	e.deps.GitHub = fixture
-	e.deps.Access = fixture
+	fixture.wire(e.deps)
 	job := jobs.Job{Key: "repo:70"}
 	if err = e.deps.SyncIssues(ctx, job, lostFence{}); !errors.Is(err, jobs.ErrLostClaim) {
 		t.Fatalf("claim loss: %v", err)
@@ -172,8 +182,7 @@ func TestPurgeRebuildPreservesBoundaryAndRejectsOldPage(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	fixture := &issueFixture{pages: map[int][]githubapp.Issue{1: {{ID: 11, Number: 1, Title: "unchanged", State: "open", CreatedAt: now, UpdatedAt: now}}, 2: {}}}
-	e.deps.GitHub = fixture
-	e.deps.Access = fixture
+	fixture.wire(e.deps)
 	job := jobs.Job{Key: "repo:70"}
 	for i := 0; i < 6; i++ {
 		_ = e.deps.SyncIssues(ctx, job, txFence{pool: e.pool})
@@ -266,8 +275,7 @@ func TestIssueSyncFinishesWithoutFetching(t *testing.T) {
 	uid := e.signIn("alice")
 	fetches := 0
 	f := &issueFixture{onFetch: func() { fetches++ }}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	request := func(repoID int64) {
 		t.Helper()
 		tx, err := e.pool.Begin(ctx)
@@ -346,8 +354,7 @@ func TestIssueWatermarkIsTakenBeforeTheScanFetches(t *testing.T) {
 	var fetchedAt []time.Time
 	now := time.Now().UTC()
 	f := &issueFixture{pages: map[int][]githubapp.Issue{1: {{ID: 100, Number: 1, State: "open", CreatedAt: now, UpdatedAt: now}}}, onFetch: func() { fetchedAt = append(fetchedAt, clock.peek()) }}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	var phase string
 	for range 10 {
 		err := e.deps.SyncIssues(ctx, jobs.Job{Key: "repo:70"}, txFence{pool: e.pool})
@@ -410,7 +417,7 @@ func TestIssueFetchFencedByDeselectionAndRevocation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			e.deps.GitHub, e.deps.Access = fixture, fixture
+			fixture.wire(e.deps)
 			err = e.deps.SyncIssues(ctx, jobs.Job{Key: "repo:70"}, txFence{pool: e.pool})
 			var deferred *jobs.Defer
 			if !errors.As(err, &deferred) {

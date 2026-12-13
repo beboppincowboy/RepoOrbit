@@ -80,7 +80,11 @@ func run(ctx context.Context, addr string) error {
 		}
 		clock := jobs.SystemClock{}
 		worker := &jobs.Worker{Pool: pool, Clock: clock, Metrics: workerMetrics}
-		(&ingestion.Deps{ChildPool: ingestion.NewChildPool(cfg.ChildPerCredential, cfg.ChildGlobal), Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey)}).Register(worker)
+		deps := &ingestion.Deps{ChildPool: ingestion.NewChildPool(cfg.ChildPerCredential, cfg.ChildGlobal), Pool: pool, GitHub: gh, Tokens: authSvc, Access: repos, Clock: clock, Inventory: gh, AppKey: cfg.AppPrivateKey, InstallationCredentials: githubapp.NewInstallationCredentials(gh, cfg.AppPrivateKey), Sources: ingestion.GitHubSources(gh)}
+		if err := deps.Validate(); err != nil {
+			return platform.Startup("ingestion", err)
+		}
+		deps.Register(worker)
 		runJobs = func(ctx context.Context) error {
 			return runScheduled(ctx, ingestion.SchedulerDeps{Pool: pool, Worker: worker, Stars: starRefresher{repos}, Clock: clock})
 		}

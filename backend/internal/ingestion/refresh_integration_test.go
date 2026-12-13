@@ -71,7 +71,7 @@ func setup(t *testing.T) *env {
 	q := db.New(pool)
 	svc := &auth.Service{Pool: pool, Queries: q, GitHub: client, Key: bytes.Repeat([]byte{1}, 32)}
 	repo := &repositories.Service{Queries: q, Pool: pool, GitHub: client, TokenSource: svc, TTL: time.Nanosecond}
-	deps := &ingestion.Deps{Pool: pool, GitHub: client, Tokens: svc, Access: repo, Clock: wallClock{}}
+	deps := &ingestion.Deps{Pool: pool, GitHub: client, Tokens: svc, Access: repo, Clock: wallClock{}, Sources: ingestion.GitHubSources(client)}
 	return &env{t: t, pool: pool, gh: gh, ghc: client, auth: svc, repo: repo, deps: deps}
 }
 

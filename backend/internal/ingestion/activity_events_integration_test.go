@@ -19,6 +19,12 @@ type eventFixture struct {
 	fail     bool
 }
 
+// wire makes the fixture the GitHub of the issue, release and issue event collaborators.
+func (f *eventFixture) wire(d *ingestion.Deps) {
+	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
+	d.Releases, d.IssueEvents = f, f
+}
+
 func (f *eventFixture) FetchReleasesCursor(context.Context, string, string, string) ([]githubapp.Release, string, error) {
 	if f.fail {
 		return nil, "", errors.New("permission")
@@ -46,8 +52,7 @@ func TestEventStreamsFenceReplayAndIsolation(t *testing.T) {
 	now := time.Now().UTC()
 	actor := &githubapp.IssueUser{ID: 5, Login: "bot", Type: "Bot"}
 	f := &eventFixture{fail: true, releases: []githubapp.Release{{ID: 1, Name: "published", CreatedAt: now, UpdatedAt: now, PublishedAt: &now, Author: actor}, {ID: 2, Draft: true}}, events: []githubapp.IssueEvent{{ID: 3, Event: "closed", CreatedAt: now, Issue: &githubapp.EventIssue{ID: 42, Number: 4}, Actor: actor}, {ID: 4, Event: "renamed", CreatedAt: now, Issue: &githubapp.EventIssue{ID: 42, Number: 4}}}}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	job := jobs.Job{Key: "repo:70"}
 	fence := txFence{pool: e.pool}
 	if err = e.deps.SyncIssueEvents(ctx, job, lostFence{}); !errors.Is(err, jobs.ErrLostClaim) {

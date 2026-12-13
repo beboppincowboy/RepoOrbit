@@ -12,14 +12,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-type deliveryFetcher interface {
-	FetchWorkflows(context.Context, string, string, string) ([]githubapp.Workflow, string, error)
-	FetchWorkflowRuns(context.Context, string, string, string) ([]githubapp.WorkflowRun, string, error)
-	FetchWorkflowJobs(context.Context, string, string, int64, string) ([]githubapp.WorkflowJob, string, error)
-	FetchDeployments(context.Context, string, string, string) ([]githubapp.Deployment, string, error)
-	FetchDeploymentStatuses(context.Context, string, string, int64) ([]githubapp.DeploymentStatus, error)
-}
-
 type deliveryPage struct {
 	workflows        []githubapp.Workflow
 	runs             []githubapp.WorkflowRun
@@ -64,10 +56,6 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	if err != nil {
 		return err
 	}
-	fetcher, ok := d.GitHub.(deliveryFetcher)
-	if !ok {
-		return jobs.Permanent(errors.New("delivery fetch unavailable"))
-	}
 	stage, query := "deployments", cursor
 	if resource == "actions" {
 		stage = "workflows"
@@ -80,8 +68,8 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	}
 	started := d.Clock.Now()
 	committed, denied := false, false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
-		p, fetchErr := fetchDeliveryPage(ctx, d.childPool(), fetcher, token, repo.FullName, stage, query, boundary)
+	err = withEvidencePage(ctx, d, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (deliveryPage, error) {
+		p, fetchErr := fetchDeliveryPage(ctx, d.childPool(), d.Delivery, token, repo.FullName, stage, query, boundary)
 		if fetchErr == nil && p.next != "" && p.next == query {
 			fetchErr = errors.New("cyclic delivery pagination")
 		}
@@ -89,7 +77,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			return deliveryPage{permissionDenied: true}, nil
 		}
 		return p, fetchErr
-	}, func(tx pgx.Tx, data any) error {
+	}, func(tx pgx.Tx, p deliveryPage) error {
 		var storedPhase, storedCursor string
 		var storedGeneration int64
 		var replayRequested bool
@@ -103,7 +91,6 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		if storedPhase != phase || storedCursor != cursor || storedGeneration != generation {
 			return errRace
 		}
-		p := data.(deliveryPage)
 		committed = true
 		if p.permissionDenied {
 			denied = true
@@ -161,7 +148,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	return &jobs.Defer{RetryAt: d.Clock.Now(), Reason: "continue"}
 }
 
-func fetchDeliveryPage(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName, stage, query string, boundary time.Time) (deliveryPage, error) {
+func fetchDeliveryPage(ctx context.Context, pool *ChildPool, fetcher DeliverySource, token, fullName, stage, query string, boundary time.Time) (deliveryPage, error) {
 	var p deliveryPage
 	var err error
 	switch stage {
@@ -192,7 +179,7 @@ func fetchDeliveryPage(ctx context.Context, pool *ChildPool, fetcher deliveryFet
 	}
 }
 
-func fetchWorkflowJobsForRuns(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, bool, error) {
+func fetchWorkflowJobsForRuns(ctx context.Context, pool *ChildPool, fetcher DeliverySource, token, fullName string, runs []githubapp.WorkflowRun, boundary time.Time) (map[int64][]githubapp.WorkflowJob, bool, error) {
 	type result struct {
 		jobs      []githubapp.WorkflowJob
 		paginated bool
@@ -236,7 +223,7 @@ func fetchWorkflowJobsForRuns(ctx context.Context, pool *ChildPool, fetcher deli
 	return jobsByRun, paginated, nil
 }
 
-func fetchDeploymentStatusesForPage(ctx context.Context, pool *ChildPool, fetcher deliveryFetcher, token, fullName string, deployments []githubapp.Deployment, boundary time.Time) (map[int64][]githubapp.DeploymentStatus, error) {
+func fetchDeploymentStatusesForPage(ctx context.Context, pool *ChildPool, fetcher DeliverySource, token, fullName string, deployments []githubapp.Deployment, boundary time.Time) (map[int64][]githubapp.DeploymentStatus, error) {
 	var eligible []githubapp.Deployment
 	for _, dep := range deployments {
 		if !dep.CreatedAt.Before(boundary) {

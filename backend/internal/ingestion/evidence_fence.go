@@ -28,8 +28,9 @@ func recordFailureCode(ctx context.Context, fence jobs.ClaimFence, query string,
 	}
 }
 
-// withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing.
-func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (any, error), commit func(pgx.Tx, any) error) error {
+// withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing. fetch
+// returns the typed page that commit receives.
+func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (T, error), commit func(pgx.Tx, T) error) error {
 	q := db.New(d.Pool)
 	repo, err := q.GetSyncRepository(ctx, repoID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && repo.IsDemo) {
@@ -154,7 +155,8 @@ func (d *Deps) withEvidencePage(ctx context.Context, job jobs.Job, fence jobs.Cl
 				}
 				continue
 			}
-			return errors.New("activity fetch failed")
+			// The cause stays inspectable; the job's persisted reason and last_error_code are safe codes derived from it.
+			return fmt.Errorf("activity fetch failed: %w", err)
 		}
 		after := d.checkActivityAccess(ctx, uid, repoID, token)
 		if after.Unverified {

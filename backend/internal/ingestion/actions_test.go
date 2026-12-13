@@ -9,7 +9,7 @@ import (
 )
 
 type pagedDelivery struct {
-	deliveryFetcher
+	DeliverySource
 	created time.Time
 }
 
