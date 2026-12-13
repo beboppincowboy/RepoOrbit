@@ -126,6 +126,9 @@ type Sources struct {
 
 // GitHubSources wires every source to one GitHub client.
 func GitHubSources(c *githubapp.Client) Sources {
+	if c == nil {
+		return Sources{}
+	}
 	return Sources{RepoAccess: c, Issues: c, IssueTimelines: c, PullRequests: c, Reviews: c, Releases: c, IssueEvents: c, Comments: c, Delivery: c, StatusLabels: c}
 }
 

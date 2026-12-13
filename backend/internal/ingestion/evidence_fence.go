@@ -3,7 +3,6 @@ package ingestion
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,6 +15,12 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/platform"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
+
+// Keep upstream request details out of formatted errors while preserving classification.
+type activityFetchError struct{ cause error }
+
+func (e *activityFetchError) Error() string { return "activity fetch failed" }
+func (e *activityFetchError) Unwrap() error { return e.cause }
 
 // recordFailureCode commits a handler's last_error_code under its claim. A lost write only leaves that status stale,
 // so it is logged rather than returned.
@@ -156,7 +161,7 @@ func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence j
 				continue
 			}
 			// The cause stays inspectable; the job's persisted reason and last_error_code are safe codes derived from it.
-			return fmt.Errorf("activity fetch failed: %w", err)
+			return &activityFetchError{cause: err}
 		}
 		after := d.checkActivityAccess(ctx, uid, repoID, token)
 		if after.Unverified {
@@ -238,5 +243,5 @@ func (d *Deps) installationFetchError(id int64, token string, err error) error {
 			return &jobs.Defer{RetryAt: api.RetryAt, Reason: CodeRateLimited}
 		}
 	}
-	return fmt.Errorf("installation activity fetch: %w", err)
+	return &activityFetchError{cause: err}
 }

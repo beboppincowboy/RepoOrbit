@@ -28,6 +28,11 @@ func TestValidateRequiresEveryGitHubSourceButTimelines(t *testing.T) {
 	complete := func() *Deps {
 		return &Deps{Pool: &pgxpool.Pool{}, GitHub: gh, Tokens: stubTokens{}, Access: stubAccess{}, Clock: jobs.SystemClock{}, Sources: GitHubSources(gh)}
 	}
+	missing := complete()
+	missing.Sources = GitHubSources(nil)
+	if missing.Validate() == nil {
+		t.Fatal("nil GitHub client passed validation")
+	}
 	if err := complete().Validate(); err != nil {
 		t.Fatalf("complete deps: %v", err)
 	}

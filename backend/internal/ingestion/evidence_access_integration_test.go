@@ -237,6 +237,9 @@ func TestIssueFetchFailureWrapsCauseAndPersistsOnlySafeCodes(t *testing.T) {
 			if !errors.As(err, &api) || api.Status != 502 || !errors.Is(err, errUpstreamSentinel) {
 				t.Fatalf("upstream cause not inspectable: %v", err)
 			}
+			if err.Error() != "activity fetch failed" {
+				t.Fatal("formatted error exposes upstream details")
+			}
 			code := func() string {
 				t.Helper()
 				var c *string
