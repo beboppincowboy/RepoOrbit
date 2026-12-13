@@ -7,33 +7,14 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
-	"maps"
 	"testing"
 	"time"
 
-	"github.com/repoorbit/repoorbit/backend/internal/githubapp/fake"
 	"github.com/repoorbit/repoorbit/backend/internal/ingestion"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
+	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
-
-// accessHits runs f and returns how many fake GitHub requests it made to each access-check endpoint.
-func accessHits(gh *fake.Server, repoID int64, installations []int64, f func()) map[string]int {
-	paths := []string{"/user/repos", "/user/installations", fmt.Sprintf("/repositories/%d", repoID)}
-	for _, id := range installations {
-		paths = append(paths, fmt.Sprintf("/user/installations/%d/repositories", id))
-	}
-	before := map[string]int{}
-	for _, p := range paths {
-		before[p] = gh.Hits(p)
-	}
-	f()
-	out := map[string]int{}
-	for _, p := range paths {
-		out[p] = gh.Hits(p) - before[p]
-	}
-	return out
-}
 
 // The metadata refresh and private cleanup are CheckOne callers in this package. Their fake-server request counts are
 // recorded cold (a new repositories.Service) and warm (the same Service again, with a TTL that would serve a read), with
@@ -60,22 +41,15 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 				}
 			}
 			e.store(uid, repoID, true)
-			e.deps.Access = &repositories.Service{Queries: e.repo.Queries, Pool: e.pool, GitHub: e.ghc, TokenSource: e.auth, TTL: time.Hour}
-			// listings visible-set fetches (each lists /user/repos, /user/installations and every installation's
-			// repositories) plus byID reads of /repositories/{id}.
-			want := func(listings, byID int) map[string]int {
-				m := map[string]int{"/user/repos": listings, "/user/installations": listings, fmt.Sprintf("/repositories/%d", repoID): byID}
-				for _, id := range tc.installations {
-					m[fmt.Sprintf("/user/installations/%d/repositories", id)] = listings
-				}
-				return m
+			newAccess := func() *repositories.Service {
+				return &repositories.Service{Queries: e.repo.Queries, Pool: e.pool, GitHub: e.ghc, TokenSource: e.auth, TTL: time.Hour}
 			}
+			e.deps.Access = newAccess()
 			// Cold, the visible-set fetch discovers the installations and so bumps the fence it snapshotted: it fetches
 			// again. The refresh's own metadata read is the one /repositories/{id} request; the check finds the
 			// repository in the visible set.
-			wantRefresh := map[string]map[string]int{"cold": want(2, 1), "warm": want(1, 1)}
 			// Discovering the installations advances the access fence, so the cold refresh retries; the warm one commits.
-			for _, phase := range []string{"cold", "warm"} {
+			for i, phase := range []string{"cold", "warm"} {
 				refresh := func() {
 					err := e.run(e.fence(), repoID)
 					var deferred *jobs.Defer
@@ -86,9 +60,7 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 						t.Fatalf("refresh %s: %v", phase, err)
 					}
 				}
-				if got, w := accessHits(e.gh, repoID, tc.installations, refresh), wantRefresh[phase]; !maps.Equal(got, w) {
-					t.Errorf("refresh %s: hits = %v, want %v", phase, got, w)
-				}
+				testutil.CheckAccessHits(t, e.gh, "refresh "+phase, repoID, tc.installations, 2-i, 1, refresh)
 			}
 
 			if _, err := e.pool.Exec(ctx, `INSERT INTO installations(user_id,installation_id,account_login) VALUES($1,$2,'alice') ON CONFLICT DO NOTHING`, uid, tc.installations[0]); err != nil {
@@ -109,11 +81,9 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 				}
 			}
 			// The repository is in the visible set, so the check never asks GitHub for it by ID.
-			wantCleanup := want(1, 0)
+			e.deps.Access = newAccess()
 			for _, phase := range []string{"cold", "warm"} {
-				if got := accessHits(e.gh, repoID, tc.installations, cleanup); !maps.Equal(got, wantCleanup) {
-					t.Errorf("cleanup %s: hits = %v, want %v", phase, got, wantCleanup)
-				}
+				testutil.CheckAccessHits(t, e.gh, "cleanup "+phase, repoID, tc.installations, 1, 0, cleanup)
 			}
 		})
 	}
