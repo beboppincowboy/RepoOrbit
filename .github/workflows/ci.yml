@@ -24,6 +24,8 @@ jobs:
       - run: bun ci
         working-directory: apps/web
       - run: make check
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   backend-tests:
     runs-on: ubuntu-latest
