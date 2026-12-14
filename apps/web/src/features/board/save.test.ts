@@ -1,11 +1,11 @@
-import { test, expect } from '@playwright/test';
-import { recheckWriteOperation, submitIssueUpdate, type IssueUpdateDraft, type WriteOperation } from '../src/features/issues/api';
-import { IssueWriteError } from '../src/features/issues/write-errors';
-import { loadBoardCards, removeBoardCard, saveBoardCard } from '../src/features/board/card-storage';
-import type { BoardCard } from '../src/features/board/model';
-import { saveBoardChanges, type BoardSaveOptions } from '../src/features/board/save';
-import { clearAllIssueDrafts, clearRepositoryIssueDrafts, issueDraftStorageKey, withDraftStorageLock } from '../src/features/issues/drafts';
-import { mockWindowStorage } from './mocks';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { recheckWriteOperation, submitIssueUpdate, type IssueUpdateDraft, type WriteOperation } from '@/features/issues/api';
+import { IssueWriteError } from '@/features/issues/write-errors';
+import { loadBoardCards, removeBoardCard, saveBoardCard } from '@/features/board/card-storage';
+import type { BoardCard } from '@/features/board/model';
+import { saveBoardChanges, type BoardSaveOptions } from '@/features/board/save';
+import { clearAllIssueDrafts, clearRepositoryIssueDrafts, issueDraftStorageKey, withDraftStorageLock } from '@/features/issues/drafts';
+import { mockWindowStorage } from '@/shared/test/storage';
 
 const viewer = 'user:ada';
 const repo = 'repo-1';
@@ -74,17 +74,17 @@ test('draft storage work runs once whether the lock request rejects or the work 
   }
 });
 
-test.describe('saveBoardChanges', () => {
+describe('saveBoardChanges', () => {
   let restoreWindow: () => void;
   const storageOptions = { refuseWrites: false, dropWrites: false };
 
-  test.beforeEach(() => {
+  beforeEach(() => {
     storageOptions.refuseWrites = false;
     storageOptions.dropWrites = false;
     restoreWindow = mockWindowStorage(storageOptions).restore;
   });
 
-  test.afterEach(() => restoreWindow());
+  afterEach(() => restoreWindow());
 
   test('happy path: two staged cards are sent one at a time in issue-number order and both leave the staged list', async () => {
     const reviewed = review(12, 3).reverse();

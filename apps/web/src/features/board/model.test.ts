@@ -1,11 +1,11 @@
-import { test, expect } from '@playwright/test';
-import type { BoardIssue } from '../src/features/board/api';
-import type { BoardSnapshot, IssueCapabilities, WriteOperation } from '../src/features/issues/api';
-import { IssueWriteError } from '../src/features/issues/write-errors';
-import { loadBoardCards, saveBoardCard } from '../src/features/board/card-storage';
-import { applySaveResult, columnOf, deriveChange, filterOptions, getBlockedReason, isChangedOnGitHub, matchesFilters, searchNeedle, stageAssignees, targetOf, type BoardCard, type BoardCardPhase, type BoardTarget } from '../src/features/board/model';
-import { issueDraftStorageKey } from '../src/features/issues/drafts';
-import { mockWindowStorage } from './mocks';
+import { describe, expect, test } from 'vitest';
+import type { BoardIssue } from '@/features/board/api';
+import type { BoardSnapshot, IssueCapabilities, WriteOperation } from '@/features/issues/api';
+import { IssueWriteError } from '@/features/issues/write-errors';
+import { loadBoardCards, saveBoardCard } from '@/features/board/card-storage';
+import { applySaveResult, columnOf, deriveChange, filterOptions, getBlockedReason, isChangedOnGitHub, matchesFilters, searchNeedle, stageAssignees, targetOf, type BoardCard, type BoardCardPhase, type BoardTarget } from '@/features/board/model';
+import { issueDraftStorageKey } from '@/features/issues/drafts';
+import { mockWindowStorage } from '@/shared/test/storage';
 
 
 const ada = { login: 'ada', assignable: true };
@@ -19,7 +19,7 @@ function to(status: BoardTarget['status'], assigneesAdd: string[] = [], assignee
   return { status, assigneesAdd, assigneesRemove };
 }
 
-test.describe('deriveChange', () => {
+describe('deriveChange', () => {
   test('Todo to In Progress with an assignee moves the label and expects the snapshot', () => {
     const snapshot = snap({ status: 'todo', labels: ['status:todo'], assignees: ['sam'] });
     expect(deriveChange(snapshot, to('in_progress'), ada)).toEqual({
@@ -121,7 +121,7 @@ test.describe('deriveChange', () => {
   });
 });
 
-test.describe('isChangedOnGitHub', () => {
+describe('isChangedOnGitHub', () => {
   function card(snapshot: BoardSnapshot, phase: BoardCardPhase = 'staged'): BoardCard {
     return { version: 1, number: 7, snapshot, target: to('in_progress'), phase, request: null, operationId: null };
   }
@@ -163,7 +163,7 @@ test.describe('isChangedOnGitHub', () => {
   });
 });
 
-test.describe('applySaveResult', () => {
+describe('applySaveResult', () => {
   const attemptedAt = '2026-11-21T10:00:00.000Z';
   const request = {
     draft: { labels: { add: ['status:in-progress'], remove: ['status:todo'] }, expect: { status: 'todo' as const, assignees: ['sam'], statusLabels: ['status:todo'] } },
@@ -273,7 +273,7 @@ test.describe('applySaveResult', () => {
   });
 });
 
-test.describe('saveBoardCard', () => {
+describe('saveBoardCard', () => {
   test('persists a pending card as unknown while keeping other fields intact', () => {
     const { restore } = mockWindowStorage();
     try {
@@ -319,7 +319,7 @@ function stagedCard(number: number, target: BoardTarget, phase: BoardCardPhase =
   return { version: 1, number, snapshot: snap({}), target, phase, request: null, operationId: null };
 }
 
-test.describe('filters', () => {
+describe('filters', () => {
   const rows = [
     issueRow(7, { title: 'Fix Login', assignees: ['Sam'], labels: ['bug'] }),
     issueRow(17, { title: 'Add search', assignees: ['bob'], labels: ['Bug', 'ui'] }),
@@ -359,7 +359,7 @@ test.describe('filters', () => {
   });
 });
 
-test.describe('card placement', () => {
+describe('card placement', () => {
   const todoRow = issueRow(7, { status: 'todo' });
 
   test('an unstaged row sits in its status column', () => {
@@ -381,7 +381,7 @@ test.describe('card placement', () => {
   });
 });
 
-test.describe('getBlockedReason', () => {
+describe('getBlockedReason', () => {
   const board = { statusLabels: true, truncated: false, issues: [issueRow(9, { state: 'closed', status: 'done' })] };
   const writer: IssueCapabilities = { canCreateIssue: true, canCreateIssueWithMetadata: true, canManageIssues: true };
   const input = { demo: false, board, capabilitiesError: null, capabilities: writer };
@@ -408,7 +408,7 @@ test.describe('getBlockedReason', () => {
   });
 });
 
-test.describe('loadBoardCards', () => {
+describe('loadBoardCards', () => {
   test('reads a stored pending card as pending and does not rewrite it', () => {
     const { storage, restore } = mockWindowStorage();
     try {

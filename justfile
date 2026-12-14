@@ -26,6 +26,35 @@ test-race:
 test-integration:
     make test-integration
 
+# Run Go integration tests with race detector (requires Postgres)
+test-integration-race:
+    make test-integration-race
+
+# Run Go integration tests with race detector and coverage (matches CI)
+test-integration-ci:
+    make test-integration-ci
+
+# Run frontend unit tests (Vitest)
+test-unit-web:
+    make test-unit-web
+
+# Run Go unit test coverage
+coverage-backend:
+    make coverage
+
+# Run Go integration test coverage (requires Postgres)
+coverage-integration:
+    make coverage-integration
+
+# Run frontend unit test coverage (Vitest)
+coverage-web:
+    make coverage-web
+
+# Run backend integration coverage and frontend coverage
+coverage:
+    make coverage-integration
+    make coverage-web
+
 # Run Playwright E2E tests (requires stack running)
 test-e2e:
     make test-e2e
@@ -33,6 +62,10 @@ test-e2e:
 # Run E2E auth script (requires stack running)
 test-e2e-auth:
     make test-e2e-auth
+
+# Run k6 GraphQL load test (requires stack running)
+test-load:
+    k6 run tests/load/graphql.js
 
 # Build and start local Docker Compose stack
 up:
@@ -43,4 +76,4 @@ down:
     docker compose down
 
 # Run the full CI pipeline locally (mirrors .github/workflows/ci.yml)
-ci: check test test-race up test-integration test-e2e test-e2e-auth
+ci: check test test-race coverage-web up test-integration-ci test-e2e test-e2e-auth

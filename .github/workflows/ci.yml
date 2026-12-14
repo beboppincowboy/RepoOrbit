@@ -1,19 +1,103 @@
 name: CI
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  static-analysis:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: '1.27.5' }
+        with:
+          go-version: '1.27.5'
       - uses: oven-sh/setup-bun@v2
-        with: { bun-version: '1.4.5' }
+        with:
+          bun-version: '1.4.5'
       - run: bun ci
         working-directory: apps/web
-      - run: make check test test-race
+      - run: make check
+
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: repoorbit
+          POSTGRES_PASSWORD: repoorbit
+          POSTGRES_DB: repoorbit
+        ports:
+          - 54329:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - run: make test-integration-ci
+      - name: Upload backend coverage HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-html
+          path: backend/coverage-integration.html
+          retention-days: 14
+      - name: Upload backend coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: backend/coverage-integration.out
+          flags: backend
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
+
+  frontend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun ci
+        working-directory: apps/web
+      - run: bun run test:coverage
+        working-directory: apps/web
+      - name: Upload frontend coverage HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage-html
+          path: apps/web/coverage/
+          retention-days: 14
+      - name: Upload frontend coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: apps/web/coverage/lcov.info
+          flags: frontend
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
+
+  e2e-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun ci
+        working-directory: apps/web
       - run: docker compose up -d --build --wait
-      - run: make test-integration
       - run: bun run --bun playwright install --with-deps chromium
         working-directory: apps/web
       - run: make test-e2e

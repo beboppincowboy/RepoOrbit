@@ -1,8 +1,8 @@
-import { test, expect } from '@playwright/test';
-import type { IssueUpdateDraft } from '../src/features/issues/api';
-import { IssueWriteError } from '../src/features/issues/write-errors';
-import type { BoardCard } from '../src/features/board/model';
-import { canDiscardBoardCard, recoveryAction, runRecovery } from '../src/features/board/recovery';
+import { describe, expect, test } from 'vitest';
+import type { IssueUpdateDraft } from '@/features/issues/api';
+import { IssueWriteError } from '@/features/issues/write-errors';
+import type { BoardCard } from '@/features/board/model';
+import { canDiscardBoardCard, recoveryAction, runRecovery } from '@/features/board/recovery';
 
 const now = Date.parse('2026-11-25T12:00:00Z');
 const day = 24 * 60 * 60 * 1000;
@@ -20,7 +20,7 @@ const unknown = (over: Partial<BoardCard> = {}): BoardCard => ({
   ...over,
 });
 
-test.describe('discarding a Board card', () => {
+describe('discarding a Board card', () => {
   const expired = new Date(now - 29 * day - 1).toISOString();
 
   test('allows an unknown card just past the replay window with no operation id', () => {
@@ -60,7 +60,7 @@ function fakes(submitError: unknown = new Error('unexpected send')) {
   };
 }
 
-test.describe('board recovery', () => {
+describe('board recovery', () => {
   test('Happy path: an unknown card with an operation id offers recheck', () => {
     expect(recoveryAction(unknown({ operationId: 41 }), now)).toBe('recheck');
     // An operation can be rechecked however old the send is.
