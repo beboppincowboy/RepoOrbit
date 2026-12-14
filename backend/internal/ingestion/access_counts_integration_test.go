@@ -16,9 +16,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
 
-// The metadata refresh and private cleanup are CheckOne callers in this package. Their fake-server request counts are
-// recorded cold (a new repositories.Service) and warm (the same Service again, with a TTL that would serve a read), with
-// one installation and with several.
 func TestCheckOneCallersRequestCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -45,10 +42,6 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 				return &repositories.Service{Queries: e.repo.Queries, Pool: e.pool, GitHub: e.ghc, TokenSource: e.auth, TTL: time.Hour}
 			}
 			e.deps.Access = newAccess()
-			// Cold, the visible-set fetch discovers the installations and so bumps the fence it snapshotted: it fetches
-			// again. The refresh's own metadata read is the one /repositories/{id} request; the check finds the
-			// repository in the visible set.
-			// Discovering the installations advances the access fence, so the cold refresh retries; the warm one commits.
 			for i, phase := range []string{"cold", "warm"} {
 				refresh := func() {
 					err := e.run(e.fence(), repoID)
@@ -80,7 +73,6 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 					t.Fatalf("cleanup: %v", err)
 				}
 			}
-			// The repository is in the visible set, so the check never asks GitHub for it by ID.
 			e.deps.Access = newAccess()
 			for _, phase := range []string{"cold", "warm"} {
 				testutil.CheckAccessHits(t, e.gh, "cleanup "+phase, repoID, tc.installations, 1, 0, cleanup)

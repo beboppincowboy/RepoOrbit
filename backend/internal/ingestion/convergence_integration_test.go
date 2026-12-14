@@ -161,8 +161,6 @@ func TestMultiPageBackfillSettlesAfterTwoScans(t *testing.T) {
 			t.Errorf("%s: got %d requests, want %d", path, got, want)
 		}
 	}
-	// The confirming scan reads no unchanged issue's timeline again. Runs without a completed status are still active, so
-	// each scan reads their jobs. The pre-#59 baseline on this fixture made 303 timeline and 404 jobs requests.
 	for i := 1; i <= len(issues); i++ {
 		for path, want := range map[string]int{
 			fmt.Sprintf("/repos/alice/multi/issues/%d/timeline", i):   1,

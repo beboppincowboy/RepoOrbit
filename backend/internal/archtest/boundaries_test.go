@@ -66,9 +66,6 @@ func TestPackageBoundaries(t *testing.T) {
 	}
 }
 
-// TestIngestionHasNoRuntimeCapabilityChecks keeps ingestion's collaborators and evidence pages statically typed: a
-// missing GitHub capability must fail at compile time or startup, not in a claimed job, and a page passes from fetch to
-// commit with its own type. Its non-test files may assert types only on context values.
 func TestIngestionHasNoRuntimeCapabilityChecks(t *testing.T) {
 	dir := filepath.Join("..", "ingestion")
 	pkg, err := build.Default.ImportDir(dir, 0)
@@ -88,7 +85,7 @@ func TestIngestionHasNoRuntimeCapabilityChecks(t *testing.T) {
 			}
 			if call, ok := assert.X.(*ast.CallExpr); ok {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Value" {
-					return true // a context value
+					return true
 				}
 			}
 			t.Errorf("%s: type assertion in ingestion; declare a typed collaborator or page instead", fset.Position(assert.Pos()))

@@ -11,8 +11,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
 
-// The repository resolver runs one fresh CheckOne per query. Its fake-server request counts are recorded cold (first
-// query) and warm (again, within a TTL that would serve a read), with one installation and with several.
 func TestRepositoryResolverCheckOneRequestCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -35,8 +33,6 @@ func TestRepositoryResolverCheckOneRequestCounts(t *testing.T) {
 			}
 			alice := h.signIn("alice")
 			query := fmt.Sprintf(`{ repository(id: "%d") { fullName } }`, repoID)
-			// Cold, the listing discovers the installations, which bumps the fence it snapshotted, so it lists again; the
-			// bump also moves the viewer fence the resolver read before the check, so the cold query is withheld.
 			for _, phase := range []struct {
 				name, body string
 				listings   int

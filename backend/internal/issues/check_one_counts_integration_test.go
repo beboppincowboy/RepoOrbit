@@ -11,9 +11,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
 
-// The issue routes reach CheckOne through accessAdapter: capabilities with a cached read (fresh=false) and issue
-// creation with a fenced fresh check. Their fake-server request counts are recorded cold (first call) and warm (again,
-// within the TTL), with one installation and with several.
 func TestAccessAdapterCheckOneRequestCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -42,13 +39,11 @@ func TestAccessAdapterCheckOneRequestCounts(t *testing.T) {
 				listings int
 				f        func()
 			}{
-				// Cold, the listing discovers the installations, which bumps the fence it snapshotted, so it lists again.
 				{"capabilities cold", 2, func() {
 					if r := alice.do("GET", fmt.Sprintf("/api/repositories/%d/issue-capabilities", repoID), "", nil); r.StatusCode != http.StatusOK {
 						t.Fatalf("capabilities: %d", r.StatusCode)
 					}
 				}},
-				// A cached read within the TTL asks GitHub nothing.
 				{"capabilities warm", 0, func() {
 					if r := alice.do("GET", fmt.Sprintf("/api/repositories/%d/issue-capabilities", repoID), "", nil); r.StatusCode != http.StatusOK {
 						t.Fatalf("capabilities: %d", r.StatusCode)

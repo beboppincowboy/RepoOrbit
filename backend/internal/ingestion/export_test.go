@@ -13,7 +13,6 @@ func ChildCredentialOf(ctx context.Context) (string, int64) {
 	return c.kind, c.id
 }
 
-// PollActivity is the scheduled poll's signal: unlike SignalActivity it forces no child repair.
 func PollActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time) error {
 	_, err := signalActivity(ctx, tx, repoID, now, false)
 	return err

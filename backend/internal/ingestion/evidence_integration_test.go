@@ -23,7 +23,6 @@ type evidenceFixture struct {
 	commentSince []time.Time // since passed on each first-page comment request
 }
 
-// wire makes the fixture the GitHub of the issue, pull request, review and comment collaborators.
 func (f *evidenceFixture) wire(d *ingestion.Deps) {
 	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
 	d.PullRequests, d.Reviews, d.Comments = f, f, f
@@ -212,7 +211,6 @@ type shiftingComments struct {
 	now     time.Time
 }
 
-// wire is evidenceFixture's wiring with these shifting comment pages.
 func (f *shiftingComments) wire(d *ingestion.Deps) {
 	f.evidenceFixture.wire(d)
 	d.Comments = f

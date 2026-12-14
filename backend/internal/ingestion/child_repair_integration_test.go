@@ -21,7 +21,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
 
-// requestCounter counts the repository requests the production client sends, by the last path segment.
 type requestCounter struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -37,7 +36,6 @@ func (c *requestCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// take returns the counts since the previous call.
 func (c *requestCounter) take() map[string]int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -66,7 +64,6 @@ func newChildRepo(t *testing.T, name string) *childRepo {
 	return &childRepo{env: e, id: id, name: name, job: jobs.Job{Key: fmt.Sprintf("repo:%d", id)}, requests: requests}
 }
 
-// poll is the scheduled signal, which forces no repair.
 func (r *childRepo) poll() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -202,7 +199,6 @@ func TestRunAttemptAndRepairWindowReplaceJobs(t *testing.T) {
 		}
 	}
 
-	// Only the attempt number moves.
 	run.RunAttempt = 2
 	r.gh.SetWorkflowRuns(r.id, run)
 	r.gh.SetWorkflowJobs(r.id, 2, job(4))
@@ -211,7 +207,6 @@ func TestRunAttemptAndRepairWindowReplaceJobs(t *testing.T) {
 		t.Fatalf("run_attempt = %d", n)
 	}
 
-	// A job deleted without the run changing stays until the repair is due.
 	r.gh.SetWorkflowJobs(r.id, 2)
 	catchUp(0, "4")
 	r.exec(`UPDATE activity_children SET repair_due_at=now()-interval '1 second' WHERE repository_id=$1 AND resource='actions_jobs'`, r.id)
@@ -249,7 +244,6 @@ func TestIssueSweepRepairsTimelinesCatchUpNoLongerLists(t *testing.T) {
 		t.Fatalf("stored issues = %d", n)
 	}
 
-	// A worker from before migration 23 can still store an issue without child state.
 	r.exec(`DELETE FROM activity_children WHERE repository_id=$1 AND resource='issue_timelines' AND parent_id=3`, r.id)
 	r.poll()
 	r.syncIssues()
@@ -264,7 +258,6 @@ func TestIssueSweepRepairsTimelinesCatchUpNoLongerLists(t *testing.T) {
 		t.Fatalf("due repair requests = %v links=%d", got, links(2))
 	}
 
-	// A forced refresh reaches every stored timeline once, over more than one sweep batch.
 	r.gh.SetIssueTimeline(r.id, 150, crossReference(r.name, 8, now))
 	signalActivity(t, r.env, r.id, false)
 	r.syncIssues()
@@ -313,7 +306,6 @@ func TestDeploymentStatusWebhookRepairsTargetAndSiblings(t *testing.T) {
 		t.Fatalf("states matched = %d", n)
 	}
 
-	// A signal that arrives while the statuses are being read stays pending.
 	r.exec(`UPDATE activity_children SET dirty_generation=12 WHERE repository_id=$1 AND resource='deployment_statuses' AND parent_id=4`, r.id)
 	r.poll()
 	var once sync.Once
@@ -351,7 +343,7 @@ INSERT INTO activity_cleanup(repository_id) VALUES(70)`); err != nil {
 	}
 	e.deps.Inventory = &inventories{results: []map[int64][]int64{{}, {}}}
 	e.deps.AppKey = &rsa.PrivateKey{}
-	if err := e.deps.CleanupPrivate(ctx, jobs.Job{Key: "repo:70"}, txFence{pool: e.pool}); err != nil {
+	if err := e.deps.CleanupPrivate(ctx, jobs.Job{Key: "repo:70"}, e.fence()); err != nil {
 		t.Fatal(err)
 	}
 	var left int
@@ -360,7 +352,6 @@ INSERT INTO activity_cleanup(repository_id) VALUES(70)`); err != nil {
 	}
 }
 
-// 00023 gives every stored issue a timeline row, so the sweep reaches issues catch-up will not list again.
 func TestChildRepairMigrationBackfillsIssueTimelines(t *testing.T) {
 	ctx := context.Background()
 	dbURL, pool := testutil.Database(t)
@@ -428,5 +419,61 @@ func TestRefreshDuringDeploymentFetch(t *testing.T) {
 	drain(t, func() error { return r.deps.SyncDeployments(context.Background(), r.job, fence) })
 	if n := r.requests.take()["statuses"]; n != 1 {
 		t.Fatalf("refresh made %d status requests, want 1", n)
+	}
+}
+
+func TestRepeatedRefreshCoalescesWithoutAbortingInFlightScan(t *testing.T) {
+	r := newChildRepo(t, "coalesce-refresh")
+	now := time.Now().UTC().Truncate(time.Second)
+	r.gh.SetDeployments(r.id, githubapp.Deployment{ID: 4, Environment: "prod", CreatedAt: now, UpdatedAt: now})
+	r.gh.SetDeploymentStatuses(r.id, 4, githubapp.DeploymentStatus{ID: 5, State: "success", CreatedAt: now, UpdatedAt: now})
+	r.syncDeployments()
+	r.requests.take()
+
+	signalActivity(t, r.env, r.id, false)
+	var once sync.Once
+	fence := txFence{pool: r.pool, before: func() { once.Do(func() { signalActivity(t, r.env, r.id, false) }) }}
+	if err := r.deps.SyncDeployments(context.Background(), r.job, fence); err != nil {
+		t.Fatalf("SyncDeployments failed after coalesced refresh: %v", err)
+	}
+	if n := r.requests.take()["statuses"]; n != 1 {
+		t.Fatalf("coalesced refresh made %d status requests, want 1", n)
+	}
+	var phase string
+	var epoch int64
+	var pending bool
+	if err := r.pool.QueryRow(context.Background(), `SELECT phase, repair_epoch, repair_pending FROM activity_resources WHERE repository_id=$1 AND resource='deployments'`, r.id).Scan(&phase, &epoch, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "current" || epoch != 1 || pending {
+		t.Fatalf("deployments state = (%q, epoch=%d, pending=%v), want ('current', epoch=1, pending=false)", phase, epoch, pending)
+	}
+}
+
+func TestActiveDeploymentRefetchesStatusWithoutUpdatedAtChange(t *testing.T) {
+	r := newChildRepo(t, "active-deploy")
+	now := time.Now().UTC().Truncate(time.Second)
+	r.gh.SetDeployments(r.id, githubapp.Deployment{ID: 4, Environment: "prod", CreatedAt: now, UpdatedAt: now})
+	r.gh.SetDeploymentStatuses(r.id, 4, githubapp.DeploymentStatus{ID: 5, State: "in_progress", CreatedAt: now, UpdatedAt: now})
+	r.syncDeployments()
+	r.requests.take()
+
+	var initialState string
+	if err := r.pool.QueryRow(context.Background(), `SELECT state FROM deployments WHERE repository_id=$1 AND source_id=4`, r.id).Scan(&initialState); err != nil || initialState != "in_progress" {
+		t.Fatalf("initial state = %q err=%v, want in_progress", initialState, err)
+	}
+
+	r.gh.SetDeploymentStatuses(r.id, 4,
+		githubapp.DeploymentStatus{ID: 5, State: "in_progress", CreatedAt: now, UpdatedAt: now},
+		githubapp.DeploymentStatus{ID: 6, State: "success", CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)},
+	)
+	r.poll()
+	r.syncDeployments()
+	if n := r.requests.take()["statuses"]; n != 1 {
+		t.Fatalf("active deployment poll made %d status requests, want 1", n)
+	}
+	var finalState string
+	if err := r.pool.QueryRow(context.Background(), `SELECT state FROM deployments WHERE repository_id=$1 AND source_id=4`, r.id).Scan(&finalState); err != nil || finalState != "success" {
+		t.Fatalf("final state = %q err=%v, want success", finalState, err)
 	}
 }

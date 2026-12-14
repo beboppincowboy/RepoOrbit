@@ -19,7 +19,6 @@ type eventFixture struct {
 	fail     bool
 }
 
-// wire makes the fixture the GitHub of the issue, release and issue event collaborators.
 func (f *eventFixture) wire(d *ingestion.Deps) {
 	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
 	d.Releases, d.IssueEvents = f, f

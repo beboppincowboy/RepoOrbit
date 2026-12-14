@@ -30,8 +30,6 @@ type issueFixture struct {
 	onFetch         func()
 }
 
-// FetchRepo is the fixture's live repository read: the evidence handlers' access check runs the production decision
-// on it. With flip, the repository reads as private from the second read on; with no installation that is a denial.
 func (f *issueFixture) FetchRepo(context.Context, string, int64) (githubapp.Repo, error) {
 	f.accesses++
 	return githubapp.Repo{ID: 70, FullName: "a/b", HasPullRequests: f.hasPullRequests, Private: f.flip && f.accesses >= 2}, nil
@@ -41,7 +39,6 @@ func (f *issueFixture) RepositoryInstallation(context.Context, *rsa.PrivateKey, 
 	return 0, nil
 }
 
-// wire makes the fixture the GitHub of every issue collaborator. It has no issue timelines, so stored links stay.
 func (f *issueFixture) wire(d *ingestion.Deps) {
 	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
 }

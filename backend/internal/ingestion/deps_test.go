@@ -22,7 +22,6 @@ func (stubAccess) CheckOne(context.Context, int64, int64, bool) repositories.Dec
 	return repositories.Decision{}
 }
 
-// A worker missing a required collaborator fails Validate at startup; issue timelines alone are optional.
 func TestValidateRequiresEveryGitHubSourceButTimelines(t *testing.T) {
 	gh := githubapp.New("cid", "secret", "http://github.test", "http://api.github.test", "http://app.test/cb")
 	complete := func() *Deps {

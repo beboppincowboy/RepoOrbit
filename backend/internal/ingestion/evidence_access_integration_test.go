@@ -15,15 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repoorbit/repoorbit/backend/internal/auth"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp/fake"
 	"github.com/repoorbit/repoorbit/backend/internal/ingestion"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-// accessDouble is a repository-scoped access collaborator and issue source. The evidence handlers run the production
-// access decision on it: each FetchRepo answers from fetchErrs (nil: the repository) and each installation lookup from
-// installations (the last entry repeats).
 type accessDouble struct {
 	fetchErrs     []error
 	installations []int64
@@ -54,32 +52,32 @@ func (a *accessDouble) FetchIssuesCursor(context.Context, string, string, string
 	return []githubapp.Issue{{ID: 11, Number: 1, Title: "t", State: "open", CreatedAt: now, UpdatedAt: now}}, "", nil
 }
 
-// requestIssues stores a public selection of repository 70 for a signed-in user and schedules its activity.
-func requestIssues(t *testing.T, e *env) {
+func requestIssues(t *testing.T, e *env) int64 {
 	t.Helper()
-	e.store(e.signIn("alice"), 70, false)
+	uid := e.signIn("alice")
+	e.store(uid, 70, false)
 	signalActivity(t, e, 70, true)
+	return uid
 }
 
-// A test double for the repository read exercises the same access decision as the GitHub client: a rejected token,
-// a refusal, a missing repository, a rate limit, a server error and an installation removed during the fetch each
-// withhold the page with the outcome production gives them.
 func TestEvidenceAccessCollaboratorOutcomes(t *testing.T) {
 	retry := time.Now().Add(time.Hour).Truncate(time.Second)
 	for _, tc := range []struct {
 		name          string
 		fetchErrs     []error
 		installations []int64
-		want          error // *jobs.Defer or *jobs.Pause with the expected reason; nil for a committed page
-		private       bool  // the stored repository was tightened to private
+		want          error
+		private       bool
+		revoked       bool
+		throttled     bool
 		fetches       int
 		pages         int
 	}{
 		{name: "allowed", want: &jobs.Defer{Reason: "continue"}, fetches: 2, pages: 1},
-		{name: "401 revokes the credential", fetchErrs: []error{&githubapp.APIError{Status: 401}}, want: &jobs.Pause{Reason: ingestion.CodeNoCredential}, fetches: 1},
+		{name: "401 revokes the credential", fetchErrs: []error{&githubapp.APIError{Status: 401}}, want: &jobs.Pause{Reason: ingestion.CodeNoCredential}, revoked: true, fetches: 1},
 		{name: "403 is unverified", fetchErrs: []error{&githubapp.APIError{Status: 403}}, want: &jobs.Defer{Reason: ingestion.CodeUnverified}, private: true, fetches: 1},
 		{name: "404 denies", fetchErrs: []error{&githubapp.APIError{Status: 404}}, want: &jobs.Pause{Reason: ingestion.CodeNoCredential}, fetches: 1},
-		{name: "429 throttles", fetchErrs: []error{&githubapp.APIError{Status: 429, RetryAt: retry}}, want: &jobs.Defer{Reason: ingestion.CodeRateLimited, RetryAt: retry}, private: true, fetches: 1},
+		{name: "429 throttles", fetchErrs: []error{&githubapp.APIError{Status: 429, RetryAt: retry}}, want: &jobs.Defer{Reason: ingestion.CodeRateLimited, RetryAt: retry}, private: true, throttled: true, fetches: 1},
 		{name: "5xx is unverified", fetchErrs: []error{&githubapp.APIError{Status: 502}}, want: &jobs.Defer{Reason: ingestion.CodeUnverified}, private: true, fetches: 1},
 		{name: "404 after the fetch", fetchErrs: []error{nil, &githubapp.APIError{Status: 404}}, want: &jobs.Defer{Reason: ingestion.CodeAccessMoved}, private: true, fetches: 2, pages: 1},
 		{name: "installation removed during the fetch", installations: []int64{9, 0}, want: &jobs.Defer{Reason: ingestion.CodeAccessMoved}, fetches: 2, pages: 1},
@@ -87,7 +85,7 @@ func TestEvidenceAccessCollaboratorOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
 			ctx := context.Background()
-			requestIssues(t, e)
+			uid := requestIssues(t, e)
 			double := &accessDouble{fetchErrs: tc.fetchErrs, installations: tc.installations}
 			e.deps.RepoAccess, e.deps.Issues, e.deps.IssueTimelines = double, double, nil
 			if tc.installations != nil {
@@ -117,11 +115,21 @@ func TestEvidenceAccessCollaboratorOutcomes(t *testing.T) {
 			if double.fetches != tc.fetches || double.pages != tc.pages {
 				t.Fatalf("repository reads=%d pages=%d, want %d and %d", double.fetches, double.pages, tc.fetches, tc.pages)
 			}
+			if tc.revoked {
+				if _, err := e.auth.AccessToken(ctx, uid); !errors.Is(err, auth.ErrUnauthenticated) {
+					t.Fatalf("AccessToken err = %v, want ErrUnauthenticated", err)
+				}
+			}
+			if tc.throttled {
+				var gotRetry time.Time
+				if err := e.pool.QueryRow(ctx, `SELECT retry_after FROM credential_throttle WHERE user_id=$1`, uid).Scan(&gotRetry); err != nil || !gotRetry.Equal(retry) {
+					t.Fatalf("credential_throttle retry_after = %v err=%v, want %v", gotRetry, err, retry)
+				}
+			}
 		})
 	}
 }
 
-// Without a timeline source an issue page keeps every issue's stored pull request links, as when a timeline read fails.
 func TestIssuePageWithoutTimelineSourceKeepsStoredLinks(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -130,11 +138,7 @@ func TestIssuePageWithoutTimelineSourceKeepsStoredLinks(t *testing.T) {
 	e.store(uid, id, false)
 	now := time.Now().UTC()
 	e.gh.SetIssues(id, fake.IssueFixture{ID: 1, Number: 2, Title: "linked", State: "open", CreatedAt: now, UpdatedAt: now, User: fake.IssueActor{ID: 9, Login: "bot", Type: "Bot"}})
-	link := fake.TimelineEventFixture{Event: "cross-referenced", CreatedAt: now}
-	link.Source.Issue.Number = 7
-	link.Source.Issue.URL = "https://api.github.com/repos/alice/links/issues/7"
-	link.Source.Issue.PullRequest = &struct{}{}
-	e.gh.SetIssueTimeline(id, 2, link)
+	e.gh.SetIssueTimeline(id, 2, crossReference("links", 7, now))
 	signalActivity(t, e, id, true)
 	job := jobs.Job{Key: fmt.Sprintf("repo:%d", id)}
 	drain(t, func() error { return e.deps.SyncIssues(ctx, job, e.fence()) })
@@ -151,7 +155,7 @@ func TestIssuePageWithoutTimelineSourceKeepsStoredLinks(t *testing.T) {
 	}
 	timelines := e.gh.Hits(fmt.Sprintf("/repos/alice/links/issues/2/timeline"))
 	e.deps.IssueTimelines = nil
-	e.gh.SetIssueTimeline(id, 2) // GitHub no longer lists the link; nothing reads it
+	e.gh.SetIssueTimeline(id, 2)
 	signalActivity(t, e, id, false)
 	drain(t, func() error { return e.deps.SyncIssues(ctx, job, e.fence()) })
 	var phase string
@@ -170,7 +174,6 @@ const leakedToken = "ghp_0123456789abcdefABCDEF0123456789abcd"
 
 var errUpstreamSentinel = errors.New("upstream sentinel")
 
-// leakyIssues fails every issue page with an error whose text carries the credential and the repository's full name.
 type leakyIssues struct {
 	mu     sync.Mutex
 	tokens []string
@@ -183,7 +186,6 @@ func (l *leakyIssues) FetchIssuesCursor(_ context.Context, token, fullName, _ st
 	return nil, "", fmt.Errorf("GET /repos/%s/issues with %s and %s: %w: %w", fullName, token, leakedToken, errUpstreamSentinel, &githubapp.APIError{Status: 502})
 }
 
-// syncBuffer is a log sink the worker's goroutines can share.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -201,9 +203,6 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// A failed issue fetch keeps its upstream cause inspectable (errors.Is/As) while the stored code stays upstream_error,
-// and neither the credential nor the repository's name reaches the job's persisted reason or the ingestion and jobs
-// logs: with the user's token on a public repository, and with an installation token on a private one.
 func TestIssueFetchFailureWrapsCauseAndPersistsOnlySafeCodes(t *testing.T) {
 	for _, private := range []bool{false, true} {
 		t.Run(fmt.Sprintf("private=%v", private), func(t *testing.T) {
@@ -252,7 +251,6 @@ func TestIssueFetchFailureWrapsCauseAndPersistsOnlySafeCodes(t *testing.T) {
 				t.Fatalf("last_error_code = %q, want %q", got, ingestion.CodeUpstream)
 			}
 
-			// The real worker persists the attempt's reason.
 			if _, err := e.pool.Exec(ctx, `DELETE FROM jobs WHERE NOT (kind=$1 AND key=$2)`, string(jobs.KindActivityIssues), job.Key); err != nil {
 				t.Fatal(err)
 			}

@@ -77,7 +77,6 @@ func TestIssueCursorFollowsAndValidatesNextLink(t *testing.T) {
 	}
 }
 
-// Only the first request of a listing adds the cutoff; a saved cursor already carries it.
 func TestIssuesCursorSendsSinceOnFirstPageOnly(t *testing.T) {
 	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

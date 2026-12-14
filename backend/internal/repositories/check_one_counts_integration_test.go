@@ -10,9 +10,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/testutil"
 )
 
-// Connect (selection), the activity refresh and Follow each run one fresh CheckOne. Their fake-server request counts
-// are recorded cold (first call) and warm (again, within a TTL that would serve a read), with one installation and with
-// several.
 func TestCheckOneCallersRequestCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -44,7 +41,6 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 				testutil.CheckAccessHits(t, e.gh, caller+" cold", repoID, tc.installations, coldListings, byID, f)
 				testutil.CheckAccessHits(t, e.gh, caller+" warm", repoID, tc.installations, 1, byID, f)
 			}
-			// Cold, the listing discovers the installations, which bumps the fence it snapshotted, so it lists again.
 			check("connect", private, 2, 0, func() {
 				if code := alice.selectRepo(private); code != 200 {
 					t.Fatalf("select: %d", code)
@@ -56,8 +52,6 @@ func TestCheckOneCallersRequestCounts(t *testing.T) {
 				}
 			})
 			alice.starred("?refresh=1")
-			// A public repository outside the visible set is asked for by ID; a fresh check starts a new set, so the
-			// warm follow asks again.
 			check("follow", starred, 1, 1, func() {
 				if code := alice.write("PUT", fmt.Sprintf("/api/repositories/%d/follow", starred)).StatusCode; code != 200 {
 					t.Fatalf("follow: %d", code)
