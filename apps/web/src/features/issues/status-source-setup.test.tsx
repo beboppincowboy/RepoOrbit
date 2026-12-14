@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StatusSourceSetup } from "@/features/issues/status-source-setup";
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 function mount(props: { demo?: boolean; frozen?: boolean } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

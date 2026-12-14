@@ -17,7 +17,7 @@ import {
 import { RepositoryAccessUnverifiedError } from "@/shared/api/errors";
 import { IssueWriteError } from "@/features/issues/write-errors";
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200) => Response.json(body, { status });
 const signal = new AbortController().signal;
 
 afterEach(() => vi.unstubAllGlobals());

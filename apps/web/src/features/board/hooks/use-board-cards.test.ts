@@ -31,6 +31,39 @@ describe("useBoardCards", () => {
     vi.unstubAllGlobals();
   });
 
+  it("loads board, stages a card move, discards it, and saves reviewed cards", async () => {
+    const { result, onGitHubWrite } = setup(realSession, () =>
+      new Response(JSON.stringify({ id: 1, kind: "update", state: "succeeded", issueNumber: 10, outcome: null })),
+    );
+
+    await waitFor(() => expect(result.current.board).toBeTruthy());
+    expect(result.current.blocked).toBeNull();
+
+    const issue = result.current.board!.issues[0];
+
+    await act(async () => {
+      await result.current.stage(issue, move);
+    });
+    expect(result.current.cards).toHaveLength(1);
+    expect(result.current.cards[0]).toMatchObject({ number: 10, phase: "staged" });
+
+    await act(async () => {
+      await result.current.discard(10);
+    });
+    expect(result.current.cards).toHaveLength(0);
+
+    await act(async () => {
+      await result.current.stage(issue, move);
+    });
+    const closeReview = vi.fn();
+    await act(async () => {
+      await result.current.confirmSave(result.current.cards, closeReview);
+    });
+    expect(closeReview).toHaveBeenCalledTimes(1);
+    expect(onGitHubWrite).toHaveBeenCalledTimes(1);
+    expect(result.current.cards).toHaveLength(0);
+  });
+
   it("blocks staging, saving and recovery in demo mode", async () => {
     const { result } = setup(demoSession, () => new Response("{}"));
     await waitFor(() => expect(result.current.board).toBeTruthy());

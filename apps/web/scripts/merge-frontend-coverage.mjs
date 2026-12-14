@@ -64,33 +64,31 @@ export function parseLcov(content) {
     if (line.startsWith('FN:')) {
       const rest = line.slice(3);
       const comma = rest.indexOf(',');
-      if (comma !== -1) {
-        const lineNo = Number(rest.slice(0, comma));
-        const name = rest.slice(comma + 1);
-        const occ = lineFnCounts.get(lineNo) ?? 0;
-        lineFnCounts.set(lineNo, occ + 1);
-        const key = `${lineNo}:${occ}`;
-        const queue = rawNameToKeys.get(name) ?? [];
-        queue.push(key);
-        rawNameToKeys.set(name, queue);
-        if (!current.functions.has(key)) {
-          current.functions.set(key, { line: lineNo, name, hits: 0 });
-        }
+      if (comma === -1) continue;
+      const lineNo = Number(rest.slice(0, comma));
+      const name = rest.slice(comma + 1);
+      const occ = lineFnCounts.get(lineNo) ?? 0;
+      lineFnCounts.set(lineNo, occ + 1);
+      const key = `${lineNo}:${occ}`;
+      const queue = rawNameToKeys.get(name) ?? [];
+      queue.push(key);
+      rawNameToKeys.set(name, queue);
+      if (!current.functions.has(key)) {
+        current.functions.set(key, { line: lineNo, name, hits: 0 });
       }
     } else if (line.startsWith('FNDA:')) {
       const rest = line.slice(5);
       const comma = rest.indexOf(',');
-      if (comma !== -1) {
-        const hits = Number(rest.slice(0, comma));
-        const name = rest.slice(comma + 1);
-        const queue = rawNameToKeys.get(name);
-        const key = queue && queue.length > 0 ? queue.shift() : name;
-        const existing = current.functions.get(key);
-        if (existing) {
-          existing.hits += hits;
-        } else {
-          current.functions.set(key, { line: 0, name, hits });
-        }
+      if (comma === -1) continue;
+      const hits = Number(rest.slice(0, comma));
+      const name = rest.slice(comma + 1);
+      const queue = rawNameToKeys.get(name);
+      const key = queue?.shift() ?? name;
+      const existing = current.functions.get(key);
+      if (existing) {
+        existing.hits += hits;
+      } else {
+        current.functions.set(key, { line: 0, name, hits });
       }
     } else if (line.startsWith('DA:')) {
       const [lineStr, hitsStr] = line.slice(3).split(',');

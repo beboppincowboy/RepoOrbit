@@ -10,7 +10,7 @@ function wrap(ui: ReactNode) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 const base = { repositoryId: 1, actor: "ada", createdAt: "2026-01-02T03:04:00Z", updatedAt: "2026-01-02T03:04:00Z" };
 const ops: WriteOperation[] = [
