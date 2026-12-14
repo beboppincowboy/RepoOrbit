@@ -1,7 +1,9 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Page } from '@playwright/test';
 import { storeCoverageAsset } from '../../tests/coverage-assets';
+import { startContextJSCoverage } from '../../tests/coverage-collector';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error untyped Node ESM script
 import { isIncludedSource, normalizeSourcePath } from '../../scripts/coverage-paths.mjs';
@@ -72,9 +74,88 @@ describe('merge-frontend-coverage', () => {
     expect(merged.branchMismatches).toEqual([{ file: 'src/a.ts', line: 7, unit: 2, e2e: 3 }]);
   });
 
-  it('rejects a report with no source lines instead of scoring it 100%', () => {
+  it('normalizes block/branch indices across repeated records in a single report', () => {
+    const lcov = [
+      'SF:src/a.ts',
+      'DA:7,1',
+      'BRDA:7,2,1,0',
+      'BRDA:7,2,0,3',
+      'end_of_record',
+      'SF:src/a.ts?tsr-split=component',
+      'DA:7,2',
+      'BRDA:7,2,0,1',
+      'BRDA:7,2,1,0',
+      'end_of_record',
+    ].join('\n');
+
+    const record = parseLcov(lcov).get('src/a.ts');
+    expect(record.branches.get(7)).toEqual([4, 0]);
+    expect(computeStats(record).branches).toEqual({ covered: 1, total: 2, pct: 50 });
+  });
+
+  it('rejects a report with no source lines or only malformed records instead of scoring it 100%', () => {
     expect(() => assertHasSourceLines('E2E', parseLcov('SF:node_modules/x.js\nDA:1,1\nend_of_record'))).toThrow(/E2E/);
+    expect(() => assertHasSourceLines('E2E', parseLcov('SF:src/b.ts\nDA:bad,1\nBRDA:bad,0,0,1\nend_of_record'))).toThrow(/E2E/);
     expect(() => assertHasSourceLines('Unit', parseLcov('SF:src/a.ts\nDA:1,0\nend_of_record'))).not.toThrow();
+  });
+});
+
+describe('E2E context coverage collector', () => {
+  function fakeContext() {
+    const listeners = new Set<(page: Page) => void>();
+    return {
+      on(_event: 'page', fn: (page: Page) => void) {
+        listeners.add(fn);
+      },
+      off(_event: 'page', fn: (page: Page) => void) {
+        listeners.delete(fn);
+      },
+      emitPage(page: unknown) {
+        for (const fn of listeners) fn(page as Page);
+      },
+    };
+  }
+
+  it('skips closed pages without hiding coverage failures on open pages', async () => {
+    const ctx = fakeContext();
+    const mainEntry = { url: 'http://127.0.0.1:3000/assets/main.js', scriptId: '1', functions: [] };
+    const mainPage = {
+      isClosed: () => false,
+      coverage: {
+        startJSCoverage: async () => undefined,
+        stopJSCoverage: async () => [mainEntry],
+      },
+    };
+    const closedTab = {
+      isClosed: () => true,
+      coverage: {
+        startJSCoverage: async () => {
+          throw new Error('Target closed during start');
+        },
+        stopJSCoverage: async () => {
+          throw new Error('Target closed during stop');
+        },
+      },
+    };
+
+    const stop = await startContextJSCoverage(mainPage, ctx);
+    ctx.emitPage(closedTab);
+    await expect(stop()).resolves.toEqual([mainEntry]);
+
+    // Now verify an open extra page failing stopJSCoverage propagates the error.
+    const ctx2 = fakeContext();
+    const failingOpenTab = {
+      isClosed: () => false,
+      coverage: {
+        startJSCoverage: async () => undefined,
+        stopJSCoverage: async () => {
+          throw new Error('CDP profiler detached unexpectedly');
+        },
+      },
+    };
+    const stop2 = await startContextJSCoverage(mainPage, ctx2);
+    ctx2.emitPage(failingOpenTab);
+    await expect(stop2()).rejects.toThrow('CDP profiler detached unexpectedly');
   });
 });
 

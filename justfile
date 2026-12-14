@@ -87,7 +87,7 @@ down:
 coverage-e2e:
     VITE_COVERAGE=1 docker compose up -d --build --wait
     cd apps/web && bun run coverage:e2e:clean
-    PW_COVERAGE=1 make test-e2e
+    VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e
     VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e-auth
     make coverage-e2e-web
 

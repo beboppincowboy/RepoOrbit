@@ -17,12 +17,17 @@ function createRecord(file) {
   };
 }
 
-// Branches are keyed by source line, holding that line's branch outcomes in report order.
-// Vitest (v8) and the Playwright converter number BRDA blocks differently, so block ids can't be matched.
+// Branches are keyed by source line across tools because Vitest (v8) and the Playwright converter
+// number BRDA blocks differently; within a single report, block and branch indices are normalized first.
 function addTaken(a, b) {
   if (a === null) return b;
   if (b === null) return a;
   return a + b;
+}
+
+function parseNonNegInt(raw) {
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
+  return Number(raw);
 }
 
 const coveredCount = (outcomes) => outcomes.filter((t) => t !== null && t > 0).length;
@@ -35,11 +40,45 @@ function mergeLineBranches(a, b) {
   return { outcomes: [...(keepB ? b : a)], mismatch: true };
 }
 
-function foldBranches(target, lineBranches) {
-  for (const [lineNo, outcomes] of lineBranches) {
-    const prev = target.get(lineNo);
-    target.set(lineNo, prev ? mergeLineBranches(prev, outcomes).outcomes : outcomes);
+function foldRecordBranches(targetBlocks, recordBlocks) {
+  for (const [lineNo, blocks] of recordBlocks) {
+    let destBlocks = targetBlocks.get(lineNo);
+    if (!destBlocks) {
+      destBlocks = new Map();
+      targetBlocks.set(lineNo, destBlocks);
+    }
+    for (const [blockKey, branches] of blocks) {
+      let destBranches = destBlocks.get(blockKey);
+      if (!destBranches) {
+        destBranches = new Map();
+        destBlocks.set(blockKey, destBranches);
+      }
+      for (const [branchKey, taken] of branches) {
+        destBranches.set(branchKey, destBranches.has(branchKey) ? addTaken(destBranches.get(branchKey), taken) : taken);
+      }
+    }
   }
+}
+
+function compareIds(a, b) {
+  const na = parseNonNegInt(a);
+  const nb = parseNonNegInt(b);
+  if (na !== null && nb !== null) return na - nb;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function finalizeBranches(lineBlocks) {
+  const branches = new Map();
+  for (const [lineNo, blocks] of lineBlocks) {
+    const outcomes = [];
+    for (const [, branchMap] of [...blocks.entries()].sort((a, b) => compareIds(a[0], b[0]))) {
+      for (const [, taken] of [...branchMap.entries()].sort((a, b) => compareIds(a[0], b[0]))) {
+        outcomes.push(taken);
+      }
+    }
+    branches.set(lineNo, outcomes);
+  }
+  return branches;
 }
 
 function pct(covered, total) {
@@ -48,13 +87,21 @@ function pct(covered, total) {
 
 export function parseLcov(content) {
   const records = new Map();
+  const fileLineBlocks = new Map();
   let current = null;
   let lineFnCounts = new Map();
   let rawNameToKeys = new Map();
-  let lineBranches = new Map();
+  let recordBlocks = new Map();
   const flushBranches = () => {
-    if (current) foldBranches(current.branches, lineBranches);
-    lineBranches = new Map();
+    if (current) {
+      let targetBlocks = fileLineBlocks.get(current.file);
+      if (!targetBlocks) {
+        targetBlocks = new Map();
+        fileLineBlocks.set(current.file, targetBlocks);
+      }
+      foldRecordBranches(targetBlocks, recordBlocks);
+    }
+    recordBlocks = new Map();
   };
 
   for (const rawLine of content.split(/\r?\n/)) {
@@ -88,7 +135,8 @@ export function parseLcov(content) {
       const rest = line.slice(3);
       const comma = rest.indexOf(',');
       if (comma === -1) continue;
-      const lineNo = Number(rest.slice(0, comma));
+      const lineNo = parseNonNegInt(rest.slice(0, comma));
+      if (lineNo === null || lineNo === 0) continue;
       const name = rest.slice(comma + 1);
       const occ = lineFnCounts.get(lineNo) ?? 0;
       lineFnCounts.set(lineNo, occ + 1);
@@ -103,7 +151,8 @@ export function parseLcov(content) {
       const rest = line.slice(5);
       const comma = rest.indexOf(',');
       if (comma === -1) continue;
-      const hits = Number(rest.slice(0, comma));
+      const hits = parseNonNegInt(rest.slice(0, comma));
+      if (hits === null) continue;
       const name = rest.slice(comma + 1);
       const queue = rawNameToKeys.get(name);
       const key = queue?.shift() ?? name;
@@ -115,18 +164,35 @@ export function parseLcov(content) {
       }
     } else if (line.startsWith('DA:')) {
       const [lineStr, hitsStr] = line.slice(3).split(',');
-      const lineNo = Number(lineStr);
-      const hits = Number(hitsStr);
+      const lineNo = parseNonNegInt(lineStr);
+      const hits = parseNonNegInt(hitsStr);
+      if (lineNo === null || lineNo === 0 || hits === null) continue;
       current.lines.set(lineNo, (current.lines.get(lineNo) ?? 0) + hits);
     } else if (line.startsWith('BRDA:')) {
-      const [lineStr, , , takenStr] = line.slice(5).split(',');
-      const lineNo = Number(lineStr);
-      const outcomes = lineBranches.get(lineNo) ?? [];
-      outcomes.push(takenStr === '-' ? null : Number(takenStr));
-      lineBranches.set(lineNo, outcomes);
+      const [lineStr, blockStr, branchStr, takenStr] = line.slice(5).split(',');
+      const lineNo = parseNonNegInt(lineStr);
+      if (lineNo === null || lineNo === 0 || !blockStr || !branchStr || takenStr === undefined) continue;
+      const taken = takenStr === '-' ? null : parseNonNegInt(takenStr);
+      if (takenStr !== '-' && taken === null) continue;
+      let blocks = recordBlocks.get(lineNo);
+      if (!blocks) {
+        blocks = new Map();
+        recordBlocks.set(lineNo, blocks);
+      }
+      let branches = blocks.get(blockStr);
+      if (!branches) {
+        branches = new Map();
+        blocks.set(blockStr, branches);
+      }
+      branches.set(branchStr, branches.has(branchStr) ? addTaken(branches.get(branchStr), taken) : taken);
     }
   }
   flushBranches();
+
+  for (const [file, record] of records) {
+    const lineBlocks = fileLineBlocks.get(file);
+    if (lineBlocks) record.branches = finalizeBranches(lineBlocks);
+  }
 
   return records;
 }
@@ -311,7 +377,10 @@ function main() {
 
   mkdirSync(mergedDir, { recursive: true });
   writeFileSync(join(mergedDir, 'lcov.info'), serializeLcov(mergedRecords));
-  writeFileSync(join(mergedDir, 'summary.json'), JSON.stringify({ totals, files }, null, 2));
+  writeFileSync(
+    join(mergedDir, 'summary.json'),
+    JSON.stringify({ totals, branchMismatches: mergedRecords.branchMismatches, files }, null, 2),
+  );
 
   const topGaps = files.filter((f) => f.uncoveredLines > 0).slice(0, 25);
   const md = [

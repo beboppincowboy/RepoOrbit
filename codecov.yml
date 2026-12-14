@@ -50,15 +50,15 @@ flags:
   backend:
     paths:
       - backend/
-    carryforward: true
+    carryforward: false
   frontend-unit:
     paths:
       - apps/web/src/
-    carryforward: true
+    carryforward: false
   frontend-e2e:
     paths:
       - apps/web/src/
-    carryforward: true
+    carryforward: false
 
 comment:
   layout: "header,diff,flags,components,files,footer"
@@ -66,6 +66,7 @@ comment:
   require_changes: false
   # Codecov hides project totals in the PR comment by default; show them with per-flag and component tables.
   hide_project_coverage: false
+  after_n_builds: 3
 
 ignore:
   - "backend/graphql/generated.go"

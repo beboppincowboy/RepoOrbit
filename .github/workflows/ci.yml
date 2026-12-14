@@ -135,7 +135,7 @@ jobs:
         working-directory: apps/web
       - run: bun run coverage:e2e:clean
         working-directory: apps/web
-      - run: PW_COVERAGE=1 make test-e2e
+      - run: VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e
         env:
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ github.workspace }}/apps/web/coverage/junit/e2e-junit.xml
       - run: VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e-auth

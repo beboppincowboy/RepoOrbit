@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { test as base, expect, type Page, type Route } from '@playwright/test';
 import { storeCoverageAsset } from './coverage-assets';
+import { startContextJSCoverage } from './coverage-collector';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,24 +29,11 @@ export const test = base.extend<{ coverageCollector: void }>({
       }
 
       // Cover every page in the context, including tabs a test opens with context.newPage().
-      const pages = new Set([page]);
-      const started: Promise<void>[] = [page.coverage.startJSCoverage({ resetOnNavigation: false })];
-      const onPage = (extra: Page) => {
-        pages.add(extra);
-        started.push(extra.coverage.startJSCoverage({ resetOnNavigation: false }).catch(() => undefined));
-      };
-      context.on('page', onPage);
-      await started[0];
+      const stopCoverage = await startContextJSCoverage(page, context);
       try {
         await use();
       } finally {
-        context.off('page', onPage);
-        await Promise.all(started);
-        const perPage = await Promise.all(
-          // A page the test already closed has lost its coverage; skip it rather than failing the test.
-          [...pages].map((p) => (p.isClosed() ? [] : p.coverage.stopJSCoverage().catch(() => []))),
-        );
-        const entries = perPage.flat();
+        const entries = await stopCoverage();
         const assetEntries = entries.filter((entry) => {
           try {
             const pathname = new URL(entry.url).pathname;
