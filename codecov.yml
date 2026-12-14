@@ -1,3 +1,11 @@
+codecov:
+  notify:
+    # Post statuses and the PR comment once all three coverage uploads (backend, frontend-unit, frontend-e2e) arrive,
+    # without waiting on unrelated checks such as Vercel or Supabase.
+    wait_for_ci: false
+    after_n_builds: 3
+  require_ci_to_pass: false
+
 coverage:
   status:
     project:

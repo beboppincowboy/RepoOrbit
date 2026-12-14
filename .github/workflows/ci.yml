@@ -64,6 +64,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           files: backend/coverage-integration-business.out
+          disable_search: true
           flags: backend
           name: backend
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -108,6 +109,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           files: apps/web/coverage/unit/lcov.info
+          disable_search: true
           flags: frontend-unit
           name: frontend-unit
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -166,6 +168,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           files: apps/web/coverage/e2e/lcov.info
+          disable_search: true
           flags: frontend-e2e
           name: frontend-e2e
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -174,6 +177,8 @@ jobs:
   frontend-coverage-merge:
     runs-on: ubuntu-latest
     needs: [frontend-tests, e2e-tests]
+    # Run even if a Codecov upload failed upstream; the LCOV artifacts are uploaded before that step.
+    if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
