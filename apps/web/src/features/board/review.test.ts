@@ -1,8 +1,8 @@
-import { test, expect } from '@playwright/test';
-import type { BoardIssue } from '../src/features/board/api';
-import type { BoardStatus } from '../src/features/issues/status';
-import type { BoardCard, BoardCardPhase, BoardTarget } from '../src/features/board/model';
-import { confirmDisabled, reviewItems, reviewableCards, saveButtonState } from '../src/features/board/review';
+import { describe, expect, test } from 'vitest';
+import type { BoardIssue } from '@/features/board/api';
+import type { BoardStatus } from '@/features/issues/status';
+import type { BoardCard, BoardCardPhase, BoardTarget } from '@/features/board/model';
+import { confirmDisabled, reviewItems, reviewableCards, saveButtonState } from '@/features/board/review';
 
 const ada = { login: 'ada', assignable: true };
 const names: Record<BoardStatus, string> = { backlog: 'Backlog', todo: 'Todo', in_progress: 'In Progress', in_review: 'In Review', done: 'Done' };
@@ -22,7 +22,7 @@ const row = (number: number, title: string): BoardIssue => ({
   status: 'in_review', multipleStatus: false, authorLogin: 'alex', updatedAt: '2026-11-20T10:00:00Z',
 });
 
-test.describe('board save review', () => {
+describe('board save review', () => {
   test('Happy path: with one staged card the Save button is enabled, and the review lists that card\'s change and side effects', () => {
     const reviewed = reviewableCards([card(7)]);
     expect(saveButtonState({ staged: reviewed.length, blocked: null, saving: false })).toEqual({ disabled: false, title: undefined });

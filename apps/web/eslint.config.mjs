@@ -28,7 +28,7 @@ const legacy = unmigrated("lib", "components", "routes");
 const projectPath = "/^(@\\/|\\.|src\\/)/";
 
 export default tseslint.config(
-  { ignores: [".output/**", "dist/**", "node_modules/**", "src/routeTree.gen.ts", "test-results/**", "playwright-report/**"] },
+  { ignores: [".output/**", "coverage/**", "dist/**", "node_modules/**", "src/routeTree.gen.ts", "test-results/**", "playwright-report/**"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

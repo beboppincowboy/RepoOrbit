@@ -1,8 +1,8 @@
-import { test, expect } from '@playwright/test';
-import { disableStatusLabels, recheckWriteOperation, submitIssueUpdate } from '../src/features/issues/api';
-import { IssueWriteError, canReplayWithSameKey, classifyWriteFailure, mayHaveBeenRecorded, toIssueWriteError } from '../src/features/issues/write-errors';
-import { GraphQLUnavailableError } from '../src/shared/api/errors';
-import { graphqlQuery } from '../src/shared/api/transport';
+import { expect, test } from 'vitest';
+import { disableStatusLabels, recheckWriteOperation, submitIssueUpdate } from '@/features/issues/api';
+import { IssueWriteError, canReplayWithSameKey, classifyWriteFailure, mayHaveBeenRecorded, toIssueWriteError } from '@/features/issues/write-errors';
+import { GraphQLUnavailableError } from '@/shared/api/errors';
+import { graphqlQuery } from '@/shared/api/transport';
 
 async function withFetch<T>(fake: () => Promise<Response>, work: () => Promise<T>): Promise<T> {
   const originalFetch = globalThis.fetch;

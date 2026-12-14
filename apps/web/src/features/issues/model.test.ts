@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
-import { hasSavedCreateDraft, loadEditorDraft, saveEditorDraft } from '../src/features/issues/editor-storage';
-import { addTokens, buildIssueDraft, getPermissionNotice, hasIgnoreCase, removeIgnoreCase, reviewIssueChanges, safeHref, splitTokens, validateLabel, validateLogin, type IssueFields } from '../src/features/issues/model';
-import { mockWindowStorage } from './mocks';
+import { afterEach, describe, expect, test } from 'vitest';
+import { hasSavedCreateDraft, loadEditorDraft, saveEditorDraft } from '@/features/issues/editor-storage';
+import { addTokens, buildIssueDraft, getPermissionNotice, hasIgnoreCase, removeIgnoreCase, reviewIssueChanges, safeHref, splitTokens, validateLabel, validateLogin, type IssueFields } from '@/features/issues/model';
+import { mockWindowStorage } from '@/shared/test/storage';
 
 const noFields: IssueFields = { title: '', body: '', createLabels: [], createAssignees: [], addLabels: [], removeLabels: [], addAssignees: [], removeAssignees: [], targetState: '' };
 const fields = (over: Partial<IssueFields>): IssueFields => ({ ...noFields, ...over });
@@ -118,9 +118,9 @@ test('permission notice', () => {
   expect(notice({ isCreate: false, capabilities: { ...none, canCreateIssue: true } })).toBe('Changing labels, assignees, or issue state requires Triage or higher permission on GitHub.');
 });
 
-test.describe('draft storage', () => {
+describe('draft storage', () => {
   let mock: ReturnType<typeof mockWindowStorage>;
-  test.afterEach(() => mock.restore());
+  afterEach(() => mock.restore());
 
   const attempt = {
     step: 'unknown' as const, idempotencyKey: 'k', attemptedAt: '2026-01-01T00:00:00.000Z', submittedDraft: { title: 'T' },

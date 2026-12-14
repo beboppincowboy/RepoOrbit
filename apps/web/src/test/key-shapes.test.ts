@@ -1,10 +1,10 @@
-import { expect, test } from '@playwright/test';
-import { repositoryBoardKey } from '../src/features/board/query-keys';
-import { issueDraftStorageKey } from '../src/features/issues/drafts';
-import { assignableUsersKey, issueCapabilitiesKey, statusLabelsQueryKey, workspaceIssueKey, workspaceIssuesKey, writeOperationsQueryKey } from '../src/features/issues/query-keys';
-import { viewerKeyOf } from '../src/features/repositories/access-store';
-import { crossRepositoryOverviewKey, ownedRepositoriesKey, repositoryOverviewKey, repositoryOverviewPrefix, repositorySnapshotKey, selectedRepositoriesKey, starredRepositoriesKey, workspacePullRequestsKey } from '../src/features/repositories/query-keys';
-import type { ViewerSession } from '../src/shared/api/transport';
+import { expect, test } from 'vitest';
+import { repositoryBoardKey } from '@/features/board/query-keys';
+import { issueDraftStorageKey } from '@/features/issues/drafts';
+import { assignableUsersKey, issueCapabilitiesKey, statusLabelsQueryKey, workspaceIssueKey, workspaceIssuesKey, writeOperationsQueryKey } from '@/features/issues/query-keys';
+import { viewerKeyOf } from '@/features/repositories/access-store';
+import { crossRepositoryOverviewKey, ownedRepositoriesKey, repositoryOverviewKey, repositoryOverviewPrefix, repositorySnapshotKey, selectedRepositoriesKey, starredRepositoriesKey, workspacePullRequestsKey } from '@/features/repositories/query-keys';
+import type { ViewerSession } from '@/shared/api/transport';
 
 // Stored drafts and prefix invalidation depend on these exact shapes. Change a literal only with a migration.
 const ada: ViewerSession = { mode: 'real', user: { login: 'ada', demo: false }, csrfToken: 'token' };

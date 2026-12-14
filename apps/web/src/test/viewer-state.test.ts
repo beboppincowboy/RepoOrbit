@@ -1,10 +1,10 @@
-import { test, expect } from '@playwright/test';
+import { describe, expect, test } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { logout, sessionQuery, type ViewerSession } from '../src/features/auth/api';
-import { issueDraftStorageKey } from '../src/features/issues/drafts';
-import { repositorySnapshotKey, selectedRepositoriesKey } from '../src/features/repositories/query-keys';
-import { currentAccessSeq, recordAccessDenied, recordAccessUnverified, recordAccessVerified, recordOverviewSnapshot, resetViewerSelection } from '../src/features/repositories/access-store';
-import { mockWindowStorage } from './mocks';
+import { logout, sessionQuery, type ViewerSession } from '@/features/auth/api';
+import { issueDraftStorageKey } from '@/features/issues/drafts';
+import { repositorySnapshotKey, selectedRepositoriesKey } from '@/features/repositories/query-keys';
+import { currentAccessSeq, recordAccessDenied, recordAccessUnverified, recordAccessVerified, recordOverviewSnapshot, resetViewerSelection } from '@/features/repositories/access-store';
+import { mockWindowStorage } from '@/shared/test/storage';
 
 const session: ViewerSession = { mode: 'real', user: { login: 'ada', demo: false }, csrfToken: null };
 
@@ -17,7 +17,7 @@ async function withWindow<T>(fn: (storage: Storage) => Promise<T> | T): Promise<
   }
 }
 
-test.describe('access outcome ordering', () => {
+describe('access outcome ordering', () => {
   test('a verified read started before a repeated denial is rejected; one started after it is accepted', () => withWindow(() => {
     const qc = new QueryClient();
     recordAccessDenied(qc, session, 'r-denied');

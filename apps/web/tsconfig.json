@@ -15,5 +15,5 @@
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src", "tests", "*.ts", "*.mjs", "*.tsx"],
-  "exclude": ["node_modules", ".output", "dist"]
+  "exclude": ["node_modules", ".output", "coverage", "dist"]
 }
