@@ -20,8 +20,9 @@ test-integration-race:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 ./...
 test-integration-ci:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out ./...
-	cd backend && go tool cover -func=coverage-integration.out
-	cd backend && go tool cover -html=coverage-integration.out -o coverage-integration.html
+	cd backend && ../scripts/filter-go-coverage.sh coverage-integration.out coverage-integration-business.out
+	cd backend && go tool cover -func=coverage-integration-business.out
+	cd backend && go tool cover -html=coverage-integration-business.out -o coverage-integration-business.html
 test-e2e-auth:
 	./scripts/e2e-auth.sh
 test-e2e:
@@ -30,11 +31,13 @@ test-race:
 	cd backend && go test -race ./...
 coverage:
 	cd backend && go test -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
-	cd backend && go tool cover -func=coverage.out
-	cd backend && go tool cover -html=coverage.out -o coverage.html
+	cd backend && ../scripts/filter-go-coverage.sh coverage.out coverage-business.out
+	cd backend && go tool cover -func=coverage-business.out
+	cd backend && go tool cover -html=coverage-business.out -o coverage-business.html
 coverage-integration:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -tags=integration -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out ./...
-	cd backend && go tool cover -func=coverage-integration.out
+	cd backend && ../scripts/filter-go-coverage.sh coverage-integration.out coverage-integration-business.out
+	cd backend && go tool cover -func=coverage-integration-business.out
 test-unit-web:
 	cd apps/web && bun run test:unit
 coverage-web:
