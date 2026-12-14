@@ -15,7 +15,10 @@ const EXCLUDED_PATTERNS = [
 ];
 
 function normalizePath(filePath) {
-  const normalized = filePath.replace(/\\/g, '/');
+  const normalized = filePath
+    .replace(/\\/g, '/')
+    .replace(/\?.*$/, '')
+    .replace(/tsr-split=[^/]+$/, '');
   const marker = '/src/';
   const idx = normalized.lastIndexOf(marker);
   if (idx !== -1) {
@@ -40,6 +43,8 @@ function createRecord(file) {
 function parseLcov(content) {
   const records = new Map();
   let current = null;
+  let lineFnCounts = new Map();
+  let rawNameToKey = new Map();
 
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -47,6 +52,8 @@ function parseLcov(content) {
 
     if (line.startsWith('SF:')) {
       const file = normalizePath(line.slice(3));
+      lineFnCounts = new Map();
+      rawNameToKey = new Map();
       if (isIncluded(file)) {
         current = records.get(file) ?? createRecord(file);
         records.set(file, current);
@@ -69,9 +76,12 @@ function parseLcov(content) {
       if (comma !== -1) {
         const lineNo = Number(rest.slice(0, comma));
         const name = rest.slice(comma + 1);
-        const existing = current.functions.get(name);
-        if (!existing) {
-          current.functions.set(name, { line: lineNo, hits: 0 });
+        const occ = lineFnCounts.get(lineNo) ?? 0;
+        lineFnCounts.set(lineNo, occ + 1);
+        const key = `${lineNo}:${occ}`;
+        rawNameToKey.set(name, key);
+        if (!current.functions.has(key)) {
+          current.functions.set(key, { line: lineNo, name, hits: 0 });
         }
       }
     } else if (line.startsWith('FNDA:')) {
@@ -80,11 +90,12 @@ function parseLcov(content) {
       if (comma !== -1) {
         const hits = Number(rest.slice(0, comma));
         const name = rest.slice(comma + 1);
-        const existing = current.functions.get(name);
+        const key = rawNameToKey.get(name) ?? name;
+        const existing = current.functions.get(key);
         if (existing) {
           existing.hits += hits;
         } else {
-          current.functions.set(name, { line: 0, hits });
+          current.functions.set(key, { line: 0, name, hits });
         }
       }
     } else if (line.startsWith('DA:')) {
@@ -119,13 +130,13 @@ function mergeRecords(unitMap, e2eMap) {
       for (const [lineNo, hits] of src.lines) {
         out.lines.set(lineNo, (out.lines.get(lineNo) ?? 0) + hits);
       }
-      for (const [name, fn] of src.functions) {
-        const existing = out.functions.get(name);
+      for (const [key, fn] of src.functions) {
+        const existing = out.functions.get(key);
         if (existing) {
           existing.hits += fn.hits;
           if (existing.line === 0 && fn.line > 0) existing.line = fn.line;
         } else {
-          out.functions.set(name, { line: fn.line, hits: fn.hits });
+          out.functions.set(key, { line: fn.line, name: fn.name, hits: fn.hits });
         }
       }
       for (const [key, taken] of src.branches) {
@@ -206,11 +217,11 @@ function serializeLcov(recordsMap) {
     const stats = computeStats(record);
     chunks.push('TN:');
     chunks.push(`SF:${record.file}`);
-    for (const [name, fn] of [...record.functions.entries()].sort((a, b) => a[1].line - b[1].line)) {
-      chunks.push(`FN:${fn.line},${name}`);
+    for (const [, fn] of [...record.functions.entries()].sort((a, b) => a[1].line - b[1].line)) {
+      chunks.push(`FN:${fn.line},${fn.name}`);
     }
-    for (const [name, fn] of [...record.functions.entries()].sort((a, b) => a[1].line - b[1].line)) {
-      chunks.push(`FNDA:${fn.hits},${name}`);
+    for (const [, fn] of [...record.functions.entries()].sort((a, b) => a[1].line - b[1].line)) {
+      chunks.push(`FNDA:${fn.hits},${fn.name}`);
     }
     chunks.push(`FNF:${stats.functions.total}`);
     chunks.push(`FNH:${stats.functions.covered}`);
@@ -255,7 +266,7 @@ const files = [...mergedRecords.values()]
     const e2e = e2eRecords.has(record.file) ? computeStats(e2eRecords.get(record.file)) : null;
     const uncoveredFunctions = [...record.functions.entries()]
       .filter(([, fn]) => fn.hits === 0)
-      .map(([name, fn]) => `${name}@L${fn.line}`);
+      .map(([, fn]) => `${fn.name}@L${fn.line}`);
     return {
       file: record.file,
       unitPct: unit ? unit.lines.pct : 0,

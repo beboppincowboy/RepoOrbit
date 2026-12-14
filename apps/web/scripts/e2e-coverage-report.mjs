@@ -16,7 +16,10 @@ const EXCLUDED_PATTERNS = [
 ];
 
 function normalizeSourcePath(filePath) {
-  const normalized = filePath.replace(/\\/g, '/');
+  const normalized = filePath
+    .replace(/\\/g, '/')
+    .replace(/\?.*$/, '')
+    .replace(/tsr-split=[^/]+$/, '');
   const marker = '/src/';
   const idx = normalized.lastIndexOf(marker);
   if (idx !== -1) {
