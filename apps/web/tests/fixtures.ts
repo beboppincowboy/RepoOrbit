@@ -21,17 +21,31 @@ async function saveAsset(url: string, source?: string) {
 
 export const test = base.extend<{ coverageCollector: void }>({
   coverageCollector: [
-    async ({ page }, use, testInfo) => {
+    async ({ page, context }, use, testInfo) => {
       if (process.env.PW_COVERAGE !== '1') {
         await use();
         return;
       }
 
-      await page.coverage.startJSCoverage({ resetOnNavigation: false });
+      // Cover every page in the context, including tabs a test opens with context.newPage().
+      const pages = new Set([page]);
+      const started: Promise<void>[] = [page.coverage.startJSCoverage({ resetOnNavigation: false })];
+      const onPage = (extra: Page) => {
+        pages.add(extra);
+        started.push(extra.coverage.startJSCoverage({ resetOnNavigation: false }).catch(() => undefined));
+      };
+      context.on('page', onPage);
+      await started[0];
       try {
         await use();
       } finally {
-        const entries = await page.coverage.stopJSCoverage();
+        context.off('page', onPage);
+        await Promise.all(started);
+        const perPage = await Promise.all(
+          // A page the test already closed has lost its coverage; skip it rather than failing the test.
+          [...pages].map((p) => (p.isClosed() ? [] : p.coverage.stopJSCoverage().catch(() => []))),
+        );
+        const entries = perPage.flat();
         const assetEntries = entries.filter((entry) => {
           try {
             const pathname = new URL(entry.url).pathname;
