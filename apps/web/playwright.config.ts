@@ -7,6 +7,8 @@ const baseURL = process.env.BASE_URL ?? `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: './tests',
+  // CI also writes JUnit for Codecov Test Analytics; PLAYWRIGHT_JUNIT_OUTPUT_FILE picks the path per run.
+  reporter: process.env.CI ? [['list'], ['junit']] : 'list',
   use: { browserName: 'chromium', baseURL },
   webServer: process.env.BASE_URL
     ? undefined

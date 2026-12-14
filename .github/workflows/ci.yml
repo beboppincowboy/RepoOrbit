@@ -72,6 +72,14 @@ jobs:
         working-directory: apps/web
       - run: bun run test:coverage
         working-directory: apps/web
+      - name: Upload frontend-unit test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v5
+        with:
+          report_type: test_results
+          files: apps/web/test-results/unit-junit.xml
+          flags: frontend-unit
+          token: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload frontend unit coverage HTML
         uses: actions/upload-artifact@v4
         with:
@@ -114,7 +122,19 @@ jobs:
       - run: bun run coverage:e2e:clean
         working-directory: apps/web
       - run: PW_COVERAGE=1 make test-e2e
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ github.workspace }}/apps/web/test-results/e2e-junit.xml
       - run: VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e-auth
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ github.workspace }}/apps/web/test-results/e2e-auth-junit.xml
+      - name: Upload frontend-e2e test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v5
+        with:
+          report_type: test_results
+          files: apps/web/test-results/e2e-junit.xml,apps/web/test-results/e2e-auth-junit.xml
+          flags: frontend-e2e
+          token: ${{ secrets.CODECOV_TOKEN }}
       - run: bun run coverage:e2e:report
         working-directory: apps/web
       - name: Upload frontend E2E coverage HTML

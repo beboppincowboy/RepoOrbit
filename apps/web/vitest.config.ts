@@ -7,6 +7,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
+    reporters: process.env.CI ? ['default', 'junit'] : ['default'],
+    outputFile: { junit: './test-results/unit-junit.xml' },
     coverage: {
       provider: 'v8',
       reportsDirectory: './coverage/unit',
@@ -24,6 +26,9 @@ export default defineConfig({
         functions: 35,
         statements: 46,
         branches: 31,
+        // Core logic is cheap to test and shared by everything: hold it to a higher bar.
+        'src/shared/{api,utils}/**': { lines: 90, functions: 90, statements: 90, branches: 80 },
+        'src/features/**': { lines: 55, functions: 40, statements: 52, branches: 38 },
       },
     },
   },
