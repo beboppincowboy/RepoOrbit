@@ -3,8 +3,8 @@ package ingestion
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,18 +12,22 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/db"
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
-	"github.com/repoorbit/repoorbit/backend/internal/platform"
 )
 
-type issueFetcher interface {
-	FetchIssuesCursor(context.Context, string, string, string) ([]githubapp.Issue, string, error)
+type issuePage struct {
+	scanTime         time.Time
+	items            []githubapp.Issue
+	fetchedTimelines map[int64]timelineResult
+	plan             childPlan
+	next             string
 }
 
-type issueTimelineFetcher interface {
-	FetchIssueTimelinePRLinks(context.Context, string, string, int64) ([]githubapp.IssuePRLink, error)
+func issueOutsideBoundary(issue githubapp.Issue, boundary time.Time) bool {
+	return issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))
 }
 
-// SyncIssues imports one page and its checkpoint under the claim, selection and access fences.
+// SyncIssues imports one page and its checkpoint under the claim, selection and access fences. Catch-up lists only the
+// issues updated since the watermark; a converged stream then sweeps the other stored timelines that are due.
 func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFence) (result error) {
 	defer func() {
 		code, ok := activityFailureCode(result)
@@ -40,16 +44,13 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 	if err != nil {
 		return jobs.Permanent(err)
 	}
-	fetcher, ok := d.GitHub.(issueFetcher)
-	if !ok {
-		return jobs.Permanent(errors.New("issue fetch unavailable"))
-	}
 	var boundary time.Time
 	var phase string
 	var cursor string
-	var page int
+	var pageNum int
 	var generation int64
-	err = d.Pool.QueryRow(ctx, `SELECT boundary, phase, page, generation, cursor FROM activity_resources WHERE repository_id=$1 AND resource='issues'`, repoID).Scan(&boundary, &phase, &page, &generation, &cursor)
+	var watermark pgtype.Timestamptz
+	err = d.Pool.QueryRow(ctx, `SELECT boundary, phase, page, generation, cursor, watermark FROM activity_resources WHERE repository_id=$1 AND resource='issues'`, repoID).Scan(&boundary, &phase, &pageNum, &generation, &cursor, &watermark)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -67,75 +68,75 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 	if len(users) == 0 {
 		return nil
 	}
-	var scanTime, now time.Time
-	var items []githubapp.Issue
-	var links map[int64][]githubapp.IssuePRLink
-	var next string
+	if strings.HasPrefix(cursor, timelineSweepPrefix) {
+		return d.sweepIssueTimelines(ctx, job, fence, repoID, boundary, cursor, generation)
+	}
+	// The watermark only moves when a scan converges, so the cutoff holds across a scan's pages and retries. Backfill
+	// reads the full history. Five minutes of overlap absorbs clock skew between this server and GitHub.
+	var since time.Time
+	if watermark.Valid && phase != "backfill" {
+		since = watermark.Time.Add(-5 * time.Minute)
+	}
+	var now time.Time
 	committed := false
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
-		scanTime = d.Clock.Now()
+	err = withEvidencePage(ctx, d, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (issuePage, error) {
+		page := issuePage{scanTime: d.Clock.Now()}
 		var err error
-		items, next, err = fetcher.FetchIssuesCursor(ctx, token, repo.FullName, cursor)
-		if err == nil {
-			if timeline, ok := d.GitHub.(issueTimelineFetcher); ok {
-				type timelineResult struct {
-					links   []githubapp.IssuePRLink
-					fetched bool
-				}
-				// Only eligible issues take a pool slot.
-				var eligible []githubapp.Issue
-				for _, issue := range items {
-					if issue.PullRequest != nil || issue.Number <= 0 || (issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))) {
-						continue
-					}
-					eligible = append(eligible, issue)
-				}
-				results, linkErr := mapChildren(ctx, d.childPool(), eligible, func(childCtx context.Context, issue githubapp.Issue) (timelineResult, error) {
-					found, err := timeline.FetchIssueTimelinePRLinks(childCtx, token, repo.FullName, issue.Number)
-					if err != nil {
-						if failsIssuePage(childCtx, err) {
-							return timelineResult{}, err
-						}
-						// Not fetched: the commit keeps the issue's stored links.
-						slog.Warn("issue timeline skipped", "error_class", platform.ErrorClass(err))
-						return timelineResult{}, nil
-					}
-					return timelineResult{links: found, fetched: true}, nil
-				})
-				if linkErr != nil {
-					return nil, linkErr
-				}
-				links = make(map[int64][]githubapp.IssuePRLink)
-				for i, result := range results {
-					if result.fetched {
-						links[eligible[i].Number] = result.links
-					}
-				}
+		page.items, page.next, err = d.Issues.FetchIssuesCursor(ctx, token, repo.FullName, cursor, since)
+		if err != nil || d.IssueTimelines == nil {
+			return page, err
+		}
+		var eligible []githubapp.Issue
+		var ids []int64
+		for _, issue := range page.items {
+			if issue.PullRequest != nil || issue.Number <= 0 || issueOutsideBoundary(issue, boundary) {
+				continue
+			}
+			eligible = append(eligible, issue)
+			ids = append(ids, issue.ID)
+		}
+		if page.plan, err = d.childPlanner(repoID)(ctx, childIssueTimelines, ids); err != nil {
+			return issuePage{}, err
+		}
+		var dueIDs []int64
+		var numbers []int64
+		for _, issue := range eligible {
+			if page.plan.needsTimeline(issue.ID, issue.UpdatedAt) {
+				dueIDs = append(dueIDs, issue.ID)
+				numbers = append(numbers, issue.Number)
 			}
 		}
-		return nil, err
-	}, func(tx pgx.Tx, _ any) error {
+		results, linkErr := d.fetchTimelines(ctx, token, repo.FullName, numbers)
+		if linkErr != nil {
+			return issuePage{}, linkErr
+		}
+		page.fetchedTimelines = make(map[int64]timelineResult, len(dueIDs))
+		for i, result := range results {
+			page.fetchedTimelines[dueIDs[i]] = result
+		}
+		return page, nil
+	}, func(tx pgx.Tx, page issuePage) error {
 		committed, now = true, d.Clock.Now()
 		var storedPage int
 		var storedPhase string
 		var storedCursor string
 		var storedGeneration int64
-		var firstPass bool
-		if err := tx.QueryRow(ctx, `SELECT page, phase, generation, cursor, previous_scan IS NULL FROM activity_resources WHERE repository_id=$1 AND resource='issues' FOR UPDATE`, repoID).Scan(&storedPage, &storedPhase, &storedGeneration, &storedCursor, &firstPass); err != nil {
+		var repairPending bool
+		if err := tx.QueryRow(ctx, `SELECT page, phase, generation, cursor, repair_pending FROM activity_resources WHERE repository_id=$1 AND resource='issues' FOR UPDATE`, repoID).Scan(&storedPage, &storedPhase, &storedGeneration, &storedCursor, &repairPending); err != nil {
 			return err
 		}
-		if storedPage != page || storedPhase != phase || storedGeneration != generation || storedCursor != cursor {
+		if storedPage != pageNum || storedPhase != phase || storedGeneration != generation || storedCursor != cursor {
 			return errRace
 		}
-		ids := make([]int64, 0, len(items))
-		for _, issue := range items {
+		ids := make([]int64, 0, len(page.items))
+		for _, issue := range page.items {
 			if issue.PullRequest != nil {
 				continue
 			}
 			if issue.ID <= 0 || issue.CreatedAt.IsZero() || issue.UpdatedAt.IsZero() {
 				return errors.New("invalid issue page")
 			}
-			if issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary)) {
+			if issueOutsideBoundary(issue, boundary) {
 				continue
 			}
 			ids = append(ids, issue.ID)
@@ -146,34 +147,31 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 			if tombstoned {
 				continue
 			}
+			if result, read := page.fetchedTimelines[issue.ID]; read {
+				if err := commitIssueTimeline(ctx, tx, page.plan, repoID, issue.ID, issue.Number, issue.UpdatedAt, result); err != nil {
+					return err
+				}
+			}
 			if err := ProjectIssue(ctx, tx, repoID, issue); err != nil {
 				return err
 			}
-			if issueLinks, ok := links[issue.Number]; ok {
-				if _, err := tx.Exec(ctx, `DELETE FROM issue_pull_request_links WHERE repository_id=$1 AND issue_number=$2 AND source IN ('connected','cross-referenced')`, repoID, issue.Number); err != nil {
-					return err
-				}
-				for _, link := range issueLinks {
-					if _, err := tx.Exec(ctx, `INSERT INTO issue_pull_request_links(repository_id,issue_number,pull_request_number,source,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(repository_id,issue_number,pull_request_number) DO UPDATE SET source=EXCLUDED.source,created_at=EXCLUDED.created_at`, repoID, issue.Number, link.Number, link.Source, link.CreatedAt); err != nil {
-						return err
-					}
-				}
-			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE activity_resources SET scan_started_at=COALESCE(scan_started_at,$3), current_scan=ARRAY(SELECT DISTINCT x FROM unnest(current_scan || $4::bigint[]) AS x ORDER BY x), last_error_code=NULL WHERE repository_id=$1 AND resource=$2`, repoID, "issues", scanTime, ids)
+		_, err := tx.Exec(ctx, `UPDATE activity_resources SET scan_started_at=COALESCE(scan_started_at,$3), current_scan=ARRAY(SELECT DISTINCT x FROM unnest(current_scan || $4::bigint[]) AS x ORDER BY x), last_error_code=NULL WHERE repository_id=$1 AND resource=$2`, repoID, "issues", page.scanTime, ids)
 		if err != nil {
 			return err
 		}
-		if next != "" {
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1, cursor=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, next)
+		if page.next != "" {
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1, cursor=$2 WHERE repository_id=$1 AND resource='issues'`, repoID, page.next)
 			return err
 		}
 		if phase == "backfill" && cursor != "" {
 			err = db.New(tx).BeginActivityConfirmation(ctx, db.BeginActivityConfirmationParams{RepositoryID: repoID, Resource: "issues"})
 			return err
 		}
-		err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "issues", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: now, Valid: true}})
-		return err
+		if err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "issues", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: now, Valid: true}}); err != nil {
+			return err
+		}
+		return d.startTimelineSweep(ctx, tx, repoID, boundary, now, repairPending)
 	})
 	if err != nil || !committed {
 		return err

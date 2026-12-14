@@ -106,8 +106,8 @@ func (d *Deps) CleanupStatusLabels(ctx context.Context, job jobs.Job, fence jobs
 	if err != nil || len(candidates) == 0 {
 		return err
 	}
-	client, ok := d.GitHub.(*githubapp.Client)
-	if !ok || d.AppKey == nil || d.InstallationCredentials == nil {
+	client := d.StatusLabels
+	if client == nil || d.AppKey == nil || d.InstallationCredentials == nil {
 		return nil // no GitHub App configured: labels stay, and closed issues still show in Done
 	}
 	var storedName string

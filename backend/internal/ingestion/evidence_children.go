@@ -11,9 +11,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-type reviewFetcher interface {
-	FetchReviewsCursor(context.Context, string, string, int64, string) ([]githubapp.Review, string, error)
-}
 type childPage struct {
 	reviews []githubapp.Review
 	next    string
@@ -43,14 +40,10 @@ func (d *Deps) syncChild(ctx context.Context, job jobs.Job, fence jobs.ClaimFenc
 		return err
 	}
 	started := d.Clock.Now()
-	err = d.withEvidencePage(ctx, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
-		f, ok := d.GitHub.(reviewFetcher)
-		if !ok {
-			return nil, errors.New("reviews unavailable")
-		}
-		items, next, err := f.FetchReviewsCursor(ctx, token, repo.FullName, number, cursor)
+	err = withEvidencePage(ctx, d, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (childPage, error) {
+		items, next, err := d.Reviews.FetchReviewsCursor(ctx, token, repo.FullName, number, cursor)
 		return childPage{reviews: items, next: next}, err
-	}, func(tx pgx.Tx, data any) error {
+	}, func(tx pgx.Tx, page childPage) error {
 		var liveGen int64
 		var liveCursor string
 		var liveComplete bool
@@ -64,7 +57,6 @@ func (d *Deps) syncChild(ctx context.Context, job jobs.Job, fence jobs.ClaimFenc
 		if liveGen != generation || liveCursor != cursor || liveComplete {
 			return errRace
 		}
-		page := data.(childPage)
 		ids := make([]int64, 0, len(page.reviews))
 		for _, r := range page.reviews {
 			if r.SubmittedAt == nil || strings.EqualFold(r.State, "PENDING") {

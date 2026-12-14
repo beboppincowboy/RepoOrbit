@@ -14,10 +14,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-type pullRequestFetcher interface {
-	FetchPullRequestsCursor(context.Context, string, string, string) ([]githubapp.PullRequest, string, error)
-}
-
 const CodePullRequestsDisabled = "pull_requests_disabled"
 
 // pullFullScanAge bounds how long a pull request an early-stopped scan passed over stays stale.
@@ -35,11 +31,11 @@ type pullRequestPage struct {
 }
 
 type pullRequestPageFetch struct {
-	client  pullRequestFetcher
+	client  PullRequestSource
 	request string
 }
 
-func (f pullRequestPageFetch) fetch(ctx context.Context, token string, repo githubapp.Repo) (any, error) {
+func (f pullRequestPageFetch) fetch(ctx context.Context, token string, repo githubapp.Repo) (pullRequestPage, error) {
 	if pullRequestsDisabled(repo) {
 		return pullRequestPage{disabled: true}, nil
 	}
@@ -67,10 +63,6 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 	if err != nil {
 		return err
 	}
-	fetcher, ok := d.GitHub.(pullRequestFetcher)
-	if !ok {
-		return jobs.Permanent(errors.New("pull request fetch unavailable"))
-	}
 	started := d.Clock.Now()
 	// A scan normally lists newest changes first so it can stop early. Without a watermark, or when the last full scan
 	// is pullFullScanAge old, it reads full history in GitHub's default order.
@@ -79,8 +71,8 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		request = "state=all&sort=updated&direction=desc&per_page=100"
 	}
 	skipped := false
-	fetchPage := pullRequestPageFetch{client: fetcher, request: request}
-	err = d.withEvidencePage(ctx, job, fence, repoID, fetchPage.fetch, func(tx pgx.Tx, data any) error {
+	fetchPage := pullRequestPageFetch{client: d.PullRequests, request: request}
+	err = withEvidencePage(ctx, d, job, fence, repoID, fetchPage.fetch, func(tx pgx.Tx, page pullRequestPage) error {
 		checkpoint, err := db.New(tx).LockPullRequestScan(ctx, repoID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errRace
@@ -91,7 +83,6 @@ func (d *Deps) SyncPullRequests(ctx context.Context, job jobs.Job, fence jobs.Cl
 		if scan.Phase != checkpoint.Phase || scan.Cursor != checkpoint.Cursor || scan.Generation != checkpoint.Generation {
 			return errRace
 		}
-		page := data.(pullRequestPage)
 		if page.disabled {
 			skipped = true
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$2 WHERE repository_id=$1 AND resource='pull_requests'`, repoID, CodePullRequestsDisabled)

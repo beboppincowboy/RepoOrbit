@@ -17,6 +17,9 @@ func (s *Server) SetWorkflowRuns(id int64, v ...githubapp.WorkflowRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runs[id] = append([]githubapp.WorkflowRun{}, v...)
+	for i := range s.runs[id] {
+		s.runs[id][i].RunAttempt = max(s.runs[id][i].RunAttempt, 1) // GitHub always sends one
+	}
 }
 func (s *Server) SetWorkflowJobs(id, run int64, v ...githubapp.WorkflowJob) {
 	s.mu.Lock()

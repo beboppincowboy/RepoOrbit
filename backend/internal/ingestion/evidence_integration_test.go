@@ -23,6 +23,11 @@ type evidenceFixture struct {
 	commentSince []time.Time // since passed on each first-page comment request
 }
 
+func (f *evidenceFixture) wire(d *ingestion.Deps) {
+	d.GitHub, d.Access, d.RepoAccess, d.Issues, d.IssueTimelines = f, f, f, f, nil
+	d.PullRequests, d.Reviews, d.Comments = f, f, f
+}
+
 func (f *evidenceFixture) FetchPullRequestsCursor(context.Context, string, string, string) ([]githubapp.PullRequest, string, error) {
 	f.pullCalls++
 	return f.pulls, "", nil
@@ -96,8 +101,7 @@ func TestEvidenceBackfillAndChildIsolation(t *testing.T) {
 	merged := now.Add(-time.Hour)
 	actor := githubapp.IssueUser{ID: 9, Login: "bot", Type: "Bot"}
 	f := &evidenceFixture{pulls: []githubapp.PullRequest{{ID: 101, Number: 4, Title: "old merged", State: "closed", CreatedAt: old, UpdatedAt: now, MergedAt: &merged, User: &actor}}, reviews: []githubapp.Review{{ID: 201, User: &actor, State: "APPROVED", SubmittedAt: &old}, {ID: 202, User: &actor, State: "PENDING", Body: "private"}}, comments: []githubapp.IssueComment{{ID: 301, IssueNumber: 4, User: &actor, Body: "old reply", CreatedAt: old, UpdatedAt: old}}}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	parent := jobs.Job{Key: "repo:70"}
 	review := jobs.Job{Key: "repo:70:parent:101"}
 	comment := jobs.Job{Key: "repo:70"}
@@ -207,6 +211,11 @@ type shiftingComments struct {
 	now     time.Time
 }
 
+func (f *shiftingComments) wire(d *ingestion.Deps) {
+	f.evidenceFixture.wire(d)
+	d.Comments = f
+}
+
 func (f *shiftingComments) FetchRepoCommentsCursor(_ context.Context, _, _, cursor string, _ time.Time) ([]githubapp.IssueComment, string, error) {
 	actor := githubapp.IssueUser{ID: 9, Login: "u", Type: "User"}
 	makeComment := func(id int64) githubapp.IssueComment {
@@ -229,8 +238,7 @@ func TestCommentCatchupReconcilesShiftedPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &shiftingComments{now: time.Now().UTC()}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	job := jobs.Job{Key: "repo:70"}
 	fence := txFence{pool: e.pool}
 	for i := 0; i < 2; i++ {
@@ -282,8 +290,7 @@ func TestNullActorsPersistWithoutIdentity(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	f := &evidenceFixture{issueFixture: issueFixture{pages: map[int][]githubapp.Issue{1: {{ID: 100, Number: 3, State: "open", CreatedAt: now, UpdatedAt: now}}}}, pulls: []githubapp.PullRequest{{ID: 101, Number: 4, Title: "PR", State: "open", CreatedAt: now, UpdatedAt: now}}, reviews: []githubapp.Review{{ID: 201, State: "APPROVED", SubmittedAt: &now}}, comments: []githubapp.IssueComment{{ID: 301, IssueNumber: 4, CreatedAt: now, UpdatedAt: now}}}
-	e.deps.GitHub = f
-	e.deps.Access = f
+	f.wire(e.deps)
 	fence := txFence{pool: e.pool}
 	for _, call := range []func() error{func() error { return e.deps.SyncIssues(ctx, jobs.Job{Key: "repo:70"}, fence) }, func() error { return e.deps.SyncPullRequests(ctx, jobs.Job{Key: "repo:70"}, fence) }, func() error { return e.deps.SyncReviews(ctx, jobs.Job{Key: "repo:70:parent:101"}, fence) }, func() error { return e.deps.SyncComments(ctx, jobs.Job{Key: "repo:70"}, fence) }} {
 		if err := call(); err != nil {
@@ -308,7 +315,7 @@ func TestDisabledPullRequestsSkipFetch(t *testing.T) {
 	}
 	enabled := false
 	f := &evidenceFixture{issueFixture: issueFixture{hasPullRequests: &enabled}}
-	e.deps.GitHub, e.deps.Access = f, f
+	f.wire(e.deps)
 	job := jobs.Job{Kind: "activity_pull_requests", Key: "repo:70"}
 	if err := e.deps.SyncPullRequests(ctx, job, txFence{pool: e.pool}); err != nil {
 		t.Fatal(err)
@@ -331,7 +338,7 @@ func TestCommentCatchupListsOnlyChangesSinceLastScan(t *testing.T) {
 	signal(true)
 	now := time.Now().UTC()
 	f := &evidenceFixture{comments: []githubapp.IssueComment{{ID: 301, IssueNumber: 4, Body: "first", CreatedAt: now, UpdatedAt: now}, {ID: 302, IssueNumber: 7, Body: "on a PR", CreatedAt: now, UpdatedAt: now}}}
-	e.deps.GitHub, e.deps.Access = f, f
+	f.wire(e.deps)
 	job, fence := jobs.Job{Key: "repo:70"}, txFence{pool: e.pool}
 	drain(t, func() error { return e.deps.SyncComments(ctx, job, fence) })
 	var boundary, watermark time.Time
@@ -381,7 +388,7 @@ func TestReviewChildReopensOnlyWhenPullRequestChanged(t *testing.T) {
 	signal(true)
 	created := time.Now().UTC().Add(-time.Hour)
 	f := &evidenceFixture{pulls: []githubapp.PullRequest{{ID: 101, Number: 4, Title: "PR", State: "open", CreatedAt: created, UpdatedAt: created}}}
-	e.deps.GitHub, e.deps.Access = f, f
+	f.wire(e.deps)
 	parent, review, fence := jobs.Job{Key: "repo:70"}, jobs.Job{Key: "repo:70:parent:101"}, txFence{pool: e.pool}
 	drain(t, func() error { return e.deps.SyncPullRequests(ctx, parent, fence) })
 	drain(t, func() error { return e.deps.SyncReviews(ctx, review, fence) })

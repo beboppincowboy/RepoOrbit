@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigModes(t *testing.T) {
@@ -77,5 +78,23 @@ func TestChildFetchConfig(t *testing.T) {
 	t.Setenv("CHILD_FETCH_GLOBAL", "0")
 	if _, err := LoadConfig(); err == nil {
 		t.Fatal("accepted zero global limit")
+	}
+}
+
+func TestChildRepairWindowConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("GITHUB_CLIENT_ID", "")
+	t.Setenv("GITHUB_CLIENT_SECRET", "")
+	for value, want := range map[string]time.Duration{"": 12 * time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour} {
+		t.Setenv("CHILD_REPAIR_WINDOW", value)
+		if cfg, err := LoadConfig(); err != nil || cfg.ChildRepairWindow != want {
+			t.Fatalf("%q: window=%v err=%v", value, cfg.ChildRepairWindow, err)
+		}
+	}
+	for _, value := range []string{"5h59m", "24h1s", "12", "soon"} {
+		t.Setenv("CHILD_REPAIR_WINDOW", value)
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "CHILD_REPAIR_WINDOW") {
+			t.Fatalf("%q accepted: %v", value, err)
+		}
 	}
 }

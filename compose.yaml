@@ -1,6 +1,13 @@
 services:
   db:
-    image: postgres:17.5-alpine
+    # Deletes the image's gosu (built with an old Go, so scanners flag it) and puts Alpine's su-exec,
+    # which takes the same arguments, earlier on PATH. Overwriting gosu in place would leave scanners
+    # reading the original binary from the base layer.
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM postgres:17.12-alpine
+        RUN apk upgrade --no-cache && apk add --no-cache su-exec && rm /usr/local/bin/gosu && mkdir -p /usr/local/sbin && ln -s /sbin/su-exec /usr/local/sbin/gosu
     environment:
       POSTGRES_USER: repoorbit
       POSTGRES_PASSWORD: repoorbit

@@ -192,7 +192,7 @@ func TestEvidenceFetchContextNamesChildCredential(t *testing.T) {
 	e.store(uid, id, false)
 	signalActivity(t, e, id, true)
 	var seen []string
-	e.deps.GitHub = credentialRecorder{e.ghc, &seen}
+	e.deps.PullRequests = credentialRecorder{e.ghc, &seen}
 	drain(t, func() error {
 		return e.deps.SyncPullRequests(context.Background(), jobs.Job{Key: fmt.Sprintf("repo:%d", id)}, e.fence())
 	})

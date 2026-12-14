@@ -59,6 +59,10 @@ type webhookPayload struct {
 	Release struct {
 		ID int64 `json:"id"`
 	} `json:"release"`
+	Deployment struct {
+		ID          int64  `json:"id"`
+		Environment string `json:"environment"`
+	} `json:"deployment"`
 	Sender struct {
 		ID int64 `json:"id"`
 	} `json:"sender"`
@@ -230,6 +234,10 @@ func (d WebhookDeps) accept(ctx context.Context, id, event string, k whKind, p w
 				if err = signalResources(ctx, tx, p.Repository.ID, resources, extraLocks, now); err == nil {
 					err = applyDeletion(ctx, tx, p.Repository.ID, event, p.Action, p, now)
 				}
+			}
+			// After the deployments checkpoint is locked: checkpoints, then children.
+			if err == nil && event == "deployment_status" && p.Deployment.ID > 0 {
+				err = q.MarkDeploymentStatusesDirty(ctx, db.MarkDeploymentStatusesDirtyParams{RepositoryID: p.Repository.ID, DeploymentID: p.Deployment.ID, Environment: p.Deployment.Environment})
 			}
 
 		case event == "repository":

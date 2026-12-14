@@ -50,10 +50,97 @@ type RepoFetcher interface {
 	FetchRepo(ctx context.Context, token string, id int64) (githubapp.Repo, error)
 }
 
+// RepositoryAccessSource is the repository-scoped access collaborator of the evidence handlers: it reads one
+// repository with the page's user token and, with an app key, finds the installation that covers it.
+type RepositoryAccessSource interface {
+	FetchRepo(ctx context.Context, token string, id int64) (githubapp.Repo, error)
+	RepositoryInstallation(ctx context.Context, key *rsa.PrivateKey, fullName string) (int64, error)
+}
+
+// IssueSource lists one page of a repository's issues.
+type IssueSource interface {
+	// FetchIssuesCursor lists issues updated at or after since; a zero since lists them all. A later page's cursor
+	// carries the cutoff.
+	FetchIssuesCursor(ctx context.Context, token, fullName, cursor string, since time.Time) ([]githubapp.Issue, string, error)
+}
+
+// IssueTimelineSource reads the pull requests linked from one issue's timeline.
+type IssueTimelineSource interface {
+	FetchIssueTimelinePRLinks(ctx context.Context, token, fullName string, number int64) ([]githubapp.IssuePRLink, error)
+}
+
+// PullRequestSource lists one page of a repository's pull requests.
+type PullRequestSource interface {
+	FetchPullRequestsCursor(ctx context.Context, token, fullName, query string) ([]githubapp.PullRequest, string, error)
+}
+
+// ReviewSource lists one page of a pull request's reviews.
+type ReviewSource interface {
+	FetchReviewsCursor(ctx context.Context, token, fullName string, number int64, cursor string) ([]githubapp.Review, string, error)
+}
+
+// ReleaseSource lists one page of a repository's releases.
+type ReleaseSource interface {
+	FetchReleasesCursor(ctx context.Context, token, fullName, cursor string) ([]githubapp.Release, string, error)
+}
+
+// IssueEventSource lists one page of a repository's issue events.
+type IssueEventSource interface {
+	FetchIssueEventsCursor(ctx context.Context, token, fullName, cursor string) ([]githubapp.IssueEvent, string, error)
+}
+
+// CommentSource lists one page of a repository's issue comments changed since a time.
+type CommentSource interface {
+	FetchRepoCommentsCursor(ctx context.Context, token, fullName, cursor string, since time.Time) ([]githubapp.IssueComment, string, error)
+}
+
+// DeliverySource lists the Actions and deployment pages of a repository.
+type DeliverySource interface {
+	FetchWorkflows(ctx context.Context, token, fullName, query string) ([]githubapp.Workflow, string, error)
+	FetchWorkflowRuns(ctx context.Context, token, fullName, query string) ([]githubapp.WorkflowRun, string, error)
+	FetchWorkflowJobs(ctx context.Context, token, fullName string, runID int64, cursor string) ([]githubapp.WorkflowJob, string, error)
+	FetchDeployments(ctx context.Context, token, fullName, query string) ([]githubapp.Deployment, string, error)
+	FetchDeploymentStatuses(ctx context.Context, token, fullName string, deploymentID int64) ([]githubapp.DeploymentStatus, error)
+}
+
+// StatusLabelSource reads and removes status labels with an installation credential.
+type StatusLabelSource interface {
+	RepositoryInstallationGrant(ctx context.Context, key *rsa.PrivateKey, fullName string) (int64, bool, error)
+	FetchRepo(ctx context.Context, token string, id int64) (githubapp.Repo, error)
+	FetchIssue(ctx context.Context, token, fullName string, number int64) (githubapp.Issue, error)
+	RemoveLabel(ctx context.Context, token, fullName string, number int64, label string) error
+}
+
+// Sources are the GitHub collaborators of the evidence handlers, one narrow interface per resource. Every field is
+// required except IssueTimelines: without it an issue page keeps each issue's stored pull request links.
+type Sources struct {
+	RepoAccess     RepositoryAccessSource
+	Issues         IssueSource
+	IssueTimelines IssueTimelineSource
+	PullRequests   PullRequestSource
+	Reviews        ReviewSource
+	Releases       ReleaseSource
+	IssueEvents    IssueEventSource
+	Comments       CommentSource
+	Delivery       DeliverySource
+	StatusLabels   StatusLabelSource
+}
+
+// GitHubSources wires every source to one GitHub client.
+func GitHubSources(c *githubapp.Client) Sources {
+	if c == nil {
+		return Sources{}
+	}
+	return Sources{RepoAccess: c, Issues: c, IssueTimelines: c, PullRequests: c, Reviews: c, Releases: c, IssueEvents: c, Comments: c, Delivery: c, StatusLabels: c}
+}
+
 // Deps are the collaborators of the metadata refresh handler.
 type Deps struct {
-	ChildPool               *ChildPool
-	childPoolOnce           sync.Once
+	ChildPool     *ChildPool
+	childPoolOnce sync.Once
+	// ChildRepairWindow is how long an unchanged parent's fetched children are trusted; zero means
+	// DefaultChildRepairWindow.
+	ChildRepairWindow       time.Duration
 	Pool                    *pgxpool.Pool
 	GitHub                  RepoFetcher
 	Tokens                  TokenSource
@@ -62,6 +149,35 @@ type Deps struct {
 	Inventory               AppInventory
 	AppKey                  *rsa.PrivateKey
 	InstallationCredentials *githubapp.InstallationCredentials
+	Sources
+}
+
+// Validate reports the first missing required collaborator, so the worker fails at startup instead of in a claimed job.
+func (d *Deps) Validate() error {
+	for _, c := range []struct {
+		name    string
+		missing bool
+	}{
+		{"Pool", d.Pool == nil},
+		{"GitHub", d.GitHub == nil},
+		{"Tokens", d.Tokens == nil},
+		{"Access", d.Access == nil},
+		{"Clock", d.Clock == nil},
+		{"RepoAccess", d.RepoAccess == nil},
+		{"Issues", d.Issues == nil},
+		{"PullRequests", d.PullRequests == nil},
+		{"Reviews", d.Reviews == nil},
+		{"Releases", d.Releases == nil},
+		{"IssueEvents", d.IssueEvents == nil},
+		{"Comments", d.Comments == nil},
+		{"Delivery", d.Delivery == nil},
+		{"StatusLabels", d.StatusLabels == nil},
+	} {
+		if c.missing {
+			return fmt.Errorf("ingestion: missing collaborator %s", c.name)
+		}
+	}
+	return nil
 }
 
 // Register wires the handler into a worker.
@@ -285,13 +401,8 @@ func (d *Deps) requireOwnerStillFollows(ctx context.Context, q *db.Queries, repo
 	return err
 }
 
-// checkActivityAccess verifies both grants for the repository using the page's user token.
 func (d *Deps) checkActivityAccess(ctx context.Context, uid, repoID int64, token string) repositories.Decision {
-	client, ok := d.GitHub.(*githubapp.Client)
-	if !ok {
-		return d.Access.CheckOne(ctx, uid, repoID, true)
-	}
-	repo, err := client.FetchRepo(githubapp.WithCredentialContext(ctx, "user", uid), token, repoID)
+	repo, err := d.RepoAccess.FetchRepo(githubapp.WithCredentialContext(ctx, "user", uid), token, repoID)
 	var api *githubapp.APIError
 	switch {
 	case errors.As(err, &api) && api.Unauthorized():
@@ -308,7 +419,7 @@ func (d *Deps) checkActivityAccess(ctx context.Context, uid, repoID int64, token
 	}
 	var installation int64
 	if d.AppKey != nil {
-		installation, err = client.RepositoryInstallation(ctx, d.AppKey, repo.FullName)
+		installation, err = d.RepoAccess.RepositoryInstallation(ctx, d.AppKey, repo.FullName)
 		if err != nil {
 			return repositories.Decision{Unverified: true}
 		}

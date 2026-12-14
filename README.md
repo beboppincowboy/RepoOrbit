@@ -103,7 +103,7 @@ For ingestion planning, scrape both processes and compare GitHub request rates b
 | [`backend/internal/auth/`](backend/internal/auth/), [`repositories/`](backend/internal/repositories/), [`accessfence/`](backend/internal/accessfence/), [`githubapp/`](backend/internal/githubapp/) | GitHub OAuth/App auth, repository selection, access checks, and fencing |
 | [`backend/migrations/`](backend/migrations/) and [`backend/queries/`](backend/queries/) | PostgreSQL schema (`goose`) and `sqlc` queries |
 
-Use Go 1.24 (`GOTOOLCHAIN=go1.24.6` in `Makefile`) and Bun 1.4.5 for local development. Bun installs web dependencies with `bun install --frozen-lockfile` in `apps/web` and runs Vite, Playwright, ESLint, `tsc`, and the production web server (`server.mjs`), so the project scripts need no separate Node installation.
+Use Go 1.27 (`GOTOOLCHAIN=go1.27.5` in `Makefile`) and Bun 1.4.5 for local development. Bun installs web dependencies with `bun install --frozen-lockfile` in `apps/web` and runs Vite, Playwright, ESLint, `tsc`, and the production web server (`server.mjs`), so the project scripts need no separate Node installation.
 
 With Compose running, start the development server in a separate terminal. Open the local URL printed by Vite. It proxies auth, REST and GraphQL to `http://127.0.0.1:8080` by default. Set `API_ORIGIN` to use a different API.
 
@@ -117,7 +117,7 @@ bun run dev
 
 Run Make targets from the repository root. Start Compose with `docker compose up -d --build --wait` before integration and browser tests.
 
-- `make check`: runs `gofmt`, `go vet`, `sqlc`/`gqlgen` generated-code drift check, and web lint, typecheck, and build.
+- `make check`: runs `gofmt`, `go vet`, `sqlc`/`gqlgen` generated-code drift check, web lint, typecheck, and build, and `make vuln` (`govulncheck` on the backend).
 - `make generate`: regenerates `sqlc` and `gqlgen` output.
 - `make test` / `make test-race`: runs Go unit tests (with or without `-race`).
 - `make test-integration`: runs Go integration tests against the Compose PostgreSQL database (`DATABASE_URL`, default `postgres://repoorbit:repoorbit@localhost:54329/repoorbit?sslmode=disable`).

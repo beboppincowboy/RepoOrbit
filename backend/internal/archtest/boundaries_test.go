@@ -1,7 +1,10 @@
 package archtest
 
 import (
+	"go/ast"
 	"go/build"
+	"go/parser"
+	"go/token"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,5 +63,33 @@ func TestPackageBoundaries(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestIngestionHasNoRuntimeCapabilityChecks(t *testing.T) {
+	dir := filepath.Join("..", "ingestion")
+	pkg, err := build.Default.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatalf("load ingestion: %v", err)
+	}
+	fset := token.NewFileSet()
+	for _, name := range pkg.GoFiles {
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			assert, ok := n.(*ast.TypeAssertExpr)
+			if !ok {
+				return true
+			}
+			if call, ok := assert.X.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Value" {
+					return true
+				}
+			}
+			t.Errorf("%s: type assertion in ingestion; declare a typed collaborator or page instead", fset.Position(assert.Pos()))
+			return true
+		})
 	}
 }

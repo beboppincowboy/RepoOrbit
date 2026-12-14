@@ -9,7 +9,7 @@ RepoOrbit is a modular monolith: one Go module, two Go processes that share one 
 | web | `apps/web` (`server.mjs`) | Serves the built React SPA on port 3000 and proxies API calls to `API_ORIGIN`. Holds no state. |
 | api | `backend/cmd/api` | HTTP API on port 8080: GitHub sign-in (`/auth`), REST (`/api`), GraphQL (`/graphql`), GitHub webhooks (`/webhooks/github`) and health (`/live`, `/ready`). Runs database migrations and, in Demo mode, the demo seed at startup. |
 | worker | `backend/cmd/worker` | Runs the PostgreSQL job queue: GitHub ingestion, the periodic scheduler and startup reconcile. Serves health and metrics internally on port 8081. Idle in Demo mode. |
-| db | `postgres:17.5-alpine` | The only datastore. Holds application data and the job queue, so a job is enqueued in the same transaction as the change that needs it. |
+| db | `postgres:17.12-alpine`, with `gosu` replaced by `su-exec` | The only datastore. Holds application data and the job queue, so a job is enqueued in the same transaction as the change that needs it. |
 
 ## Module map
 
@@ -94,7 +94,7 @@ From #28. Every change follows these:
 7. Production keeps a separate web process (`apps/web/server.mjs`, running on Bun). Go does not serve the SPA. `/webhooks/github`, `/live` and `/ready` stay reachable only on the API.
 8. Observability uses `log/slog` and the Prometheus Go client, served on internal listeners only.
 9. The architecture is documented in a tracked root `ARCHITECTURE.md`.
-10. sqlc and gqlgen output is regenerated only with `make generate` (the Makefile pins `GOTOOLCHAIN=go1.24.6`; gqlgen exits silently and leaves files missing under newer Go).
+10. sqlc and gqlgen output is regenerated only with `make generate` (the Makefile pins `GOTOOLCHAIN=go1.27.5`; bump the toolchain and gqlgen together, since gqlgen v0.17.74 exited silently and left files missing under newer Go).
 
 ## Safety properties
 

@@ -4,7 +4,7 @@
 # To use another compose project or database port, set E2E_COMPOSE (e.g. "docker compose -p mystack") and E2E_DB_HOST (e.g. localhost:54431).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export GOTOOLCHAIN=${GOTOOLCHAIN:-go1.24.6}
+export GOTOOLCHAIN=${GOTOOLCHAIN:-go1.27.5}
 DB=repoorbit_auth_e2e
 DB_HOST=${E2E_DB_HOST:-localhost:54329}
 compose() { ${E2E_COMPOSE:-docker compose} "$@"; }

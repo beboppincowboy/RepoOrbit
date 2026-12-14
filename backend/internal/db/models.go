@@ -15,20 +15,25 @@ type AccessFence struct {
 }
 
 type ActivityChild struct {
-	RepositoryID    int64
-	Resource        string
-	ParentID        int64
-	ParentNumber    int64
-	Cursor          string
-	Generation      int64
-	Complete        bool
-	ScanStartedAt   pgtype.Timestamptz
-	Watermark       pgtype.Timestamptz
-	PreviousScan    []int64
-	CurrentScan     []int64
-	LastSuccessAt   pgtype.Timestamptz
-	LastErrorCode   pgtype.Text
-	RescanRequested bool
+	RepositoryID        int64
+	Resource            string
+	ParentID            int64
+	ParentNumber        int64
+	Cursor              string
+	Generation          int64
+	Complete            bool
+	ScanStartedAt       pgtype.Timestamptz
+	Watermark           pgtype.Timestamptz
+	PreviousScan        []int64
+	CurrentScan         []int64
+	LastSuccessAt       pgtype.Timestamptz
+	LastErrorCode       pgtype.Text
+	RescanRequested     bool
+	ParentVersion       string
+	DirtyGeneration     int64
+	ProcessedGeneration int64
+	RepairEpoch         int64
+	RepairDueAt         pgtype.Timestamptz
 }
 
 type ActivityCleanup struct {
@@ -146,6 +151,8 @@ type ActivityResource struct {
 	LastErrorCode   pgtype.Text
 	RescanRequested bool
 	FullScanAt      pgtype.Timestamptz
+	RepairEpoch     int64
+	RepairPending   bool
 }
 
 type ActivityReview struct {
@@ -348,6 +355,7 @@ type WorkflowRun struct {
 	RunStartedAt       pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
 	PullRequestNumbers []int64
+	RunAttempt         int64
 }
 
 type WriteOperation struct {
