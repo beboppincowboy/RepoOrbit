@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 import { mockSelected, mockSession, selectedRepo, signedIn } from './mocks';
 
 // Fully mocked GraphQL (no Go API or Demo DB): CI/CD delivery monitoring, plan U5-U6 and acceptance examples AE1-AE4.

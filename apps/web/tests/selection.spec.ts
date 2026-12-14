@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 import { listed, mockOwned, mockSession, mockStarred, signedIn } from './mocks';
 
 // R2 checkbox selection, against a mocked owned list. Nothing reaches the server until Apply.

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 // Runs only under scripts/e2e-auth.sh (fake GitHub seeded with ada's public repo "notes" and private repo "secret").
 test.skip(!process.env.E2E_AUTH_URL, 'needs scripts/e2e-auth.sh');

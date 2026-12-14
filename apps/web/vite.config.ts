@@ -11,5 +11,8 @@ const proxy = { "/auth": { target: api }, "/api": { target: api }, "/graphql": {
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   server: { proxy },
+  build: {
+    sourcemap: process.env.VITE_COVERAGE === "1",
+  },
   plugins: [tanstackStart({ spa: { enabled: true } }), react(), tailwindcss()],
 });

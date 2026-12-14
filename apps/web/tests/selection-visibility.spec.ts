@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { mockSession, quietActivity, selectedRepo, signedIn } from './mocks';
 
 const covered = { covered: true, reason: null, through: '2026-11-17T08:00:00Z' };

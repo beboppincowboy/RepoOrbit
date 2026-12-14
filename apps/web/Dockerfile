@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
+ARG VITE_COVERAGE=0
+ENV VITE_COVERAGE=${VITE_COVERAGE}
 RUN bun run build
 
 FROM oven/bun:1.4.5-alpine

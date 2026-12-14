@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 import { execFileSync } from 'node:child_process';
 
 // Needs the API in Demo mode (no GitHub credentials). E2E_COMPOSE selects the compose command, e.g. "docker compose -p u5a".

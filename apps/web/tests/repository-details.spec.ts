@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from '@playwright/test';
+import { test, expect, type Page, type Route } from './fixtures';
 import { mockOwned, mockSession, quietActivity, selectedRepo, signedIn } from './mocks';
 
 // Per-repository details load in chunks through the shell's shared selection fetch (sidebar and workspace). Since U5d the

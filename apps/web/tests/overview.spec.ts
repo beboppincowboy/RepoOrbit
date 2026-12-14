@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page } from './fixtures';
 import { demo, mockSelected, mockSession, selectedRepo, signedIn } from './mocks';
 
 // Fully mocked API (plan U5d). mockSelected answers the selection; serveOverview answers only CrossRepositoryOverview.

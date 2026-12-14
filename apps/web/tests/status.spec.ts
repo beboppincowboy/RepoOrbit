@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page } from './fixtures';
 import { demo, listed, metadata, mockOwned, mockSelected, mockSession, quietActivity, selectedRepo, signedIn } from './mocks';
 
 // Fully mocked API: runs against whatever web server the config starts.

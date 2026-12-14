@@ -37,7 +37,7 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
     rules: { ...reactHooks.configs.recommended.rules },
   },
-  { files: ["tests/**/*.ts", "*.ts", "*.mjs"], languageOptions: { globals: globals.node } },
+  { files: ["tests/**/*.ts", "scripts/**/*.mjs", "*.ts", "*.mjs"], languageOptions: { globals: globals.node } },
   boundary(["src/shared/**/*.{ts,tsx}"], [
     { regex: "^@/features(/|$)", message: "Shared code must not import features." },
     legacy,
