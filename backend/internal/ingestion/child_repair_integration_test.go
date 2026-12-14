@@ -433,8 +433,11 @@ func TestRepeatedRefreshCoalescesWithoutAbortingInFlightScan(t *testing.T) {
 	signalActivity(t, r.env, r.id, false)
 	var once sync.Once
 	fence := txFence{pool: r.pool, before: func() { once.Do(func() { signalActivity(t, r.env, r.id, false) }) }}
-	if err := r.deps.SyncDeployments(context.Background(), r.job, fence); err != nil {
-		t.Fatalf("SyncDeployments failed after coalesced refresh: %v", err)
+	if err := r.deps.SyncDeployments(context.Background(), r.job, fence); func() bool {
+		d, ok := err.(*jobs.Defer)
+		return !ok || d.Reason != "continue"
+	}() {
+		t.Fatalf("SyncDeployments = %v, want continue defer", err)
 	}
 	if n := r.requests.take()["statuses"]; n != 1 {
 		t.Fatalf("coalesced refresh made %d status requests, want 1", n)
