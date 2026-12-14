@@ -20,6 +20,8 @@ test-integration-race:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 ./...
 test-integration-ci:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out ./...
+	cd backend && go tool cover -func=coverage-integration.out
+	cd backend && go tool cover -html=coverage-integration.out -o coverage-integration.html
 test-e2e-auth:
 	./scripts/e2e-auth.sh
 test-e2e:

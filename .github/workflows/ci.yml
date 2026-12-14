@@ -1,6 +1,14 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   static-analysis:
@@ -35,6 +43,12 @@ jobs:
         with:
           go-version: '1.27.5'
       - run: make test-integration-ci
+      - name: Upload backend coverage HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-html
+          path: backend/coverage-integration.html
+          retention-days: 14
       - name: Upload backend coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
@@ -57,6 +71,12 @@ jobs:
         working-directory: apps/web
       - run: bun run test:coverage
         working-directory: apps/web
+      - name: Upload frontend coverage HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage-html
+          path: apps/web/coverage/
+          retention-days: 14
       - name: Upload frontend coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
