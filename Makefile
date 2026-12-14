@@ -1,6 +1,6 @@
 export GOTOOLCHAIN := go1.27.5
 DATABASE_URL ?= postgres://repoorbit:repoorbit@localhost:54329/repoorbit?sslmode=disable
-.PHONY: check generate test test-integration test-integration-race test-integration-ci test-e2e test-e2e-auth test-race coverage coverage-integration test-unit-web coverage-web vuln
+.PHONY: check generate test test-integration test-integration-race test-integration-ci test-e2e test-e2e-auth test-race coverage coverage-integration test-unit-web coverage-web coverage-e2e-web coverage-merge-web vuln
 
 generate:
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.29.0 generate && go tool gqlgen generate
@@ -42,3 +42,7 @@ test-unit-web:
 	cd apps/web && bun run test:unit
 coverage-web:
 	cd apps/web && bun run test:coverage
+coverage-e2e-web:
+	cd apps/web && bun run coverage:e2e:report
+coverage-merge-web:
+	cd apps/web && bun run coverage:merge

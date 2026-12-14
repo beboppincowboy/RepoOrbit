@@ -4,17 +4,56 @@ coverage:
       default:
         target: auto
         threshold: 1%
+      backend:
+        flags:
+          - backend
+        target: auto
+        threshold: 1%
+      frontend-unit:
+        flags:
+          - frontend-unit
+        target: auto
+        threshold: 1%
+      frontend-e2e:
+        flags:
+          - frontend-e2e
+        target: auto
+        threshold: 1%
 
     patch:
       default:
         target: 80%
         threshold: 0%
 
+flags:
+  backend:
+    paths:
+      - backend/
+    carryforward: true
+  frontend-unit:
+    paths:
+      - apps/web/src/
+    carryforward: true
+  frontend-e2e:
+    paths:
+      - apps/web/src/
+    carryforward: true
+
+comment:
+  layout: "reach,diff,flags,files"
+  behavior: default
+  require_changes: false
+
 ignore:
   - "backend/graphql/generated.go"
-  - "backend/graphql/model/**"
-  - "backend/internal/db/**"
+  - "backend/graphql/model/models_gen.go"
+  - "backend/internal/db/*.sql.go"
+  - "backend/internal/db/db.go"
+  - "backend/internal/db/models.go"
   - "backend/internal/testutil/**"
+  - "backend/cmd/fakegithub/**"
+  - "backend/cmd/internal/processtest/**"
+  - "backend/internal/githubapp/fake/**"
   - "apps/web/src/routeTree.gen.ts"
   - "apps/web/src/shared/test/**"
   - "apps/web/src/test/**"

@@ -47,13 +47,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: backend-coverage-html
-          path: backend/coverage-integration.html
+          path: backend/coverage-integration-business.html
           retention-days: 14
       - name: Upload backend coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: backend/coverage-integration.out
+          files: backend/coverage-integration-business.out
           flags: backend
+          name: backend
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: true
 
@@ -71,17 +72,24 @@ jobs:
         working-directory: apps/web
       - run: bun run test:coverage
         working-directory: apps/web
-      - name: Upload frontend coverage HTML
+      - name: Upload frontend unit coverage HTML
         uses: actions/upload-artifact@v4
         with:
-          name: frontend-coverage-html
-          path: apps/web/coverage/
+          name: frontend-unit-coverage-html
+          path: apps/web/coverage/unit/
           retention-days: 14
-      - name: Upload frontend coverage to Codecov
+      - name: Upload frontend unit LCOV artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-unit-lcov
+          path: apps/web/coverage/unit/lcov.info
+          retention-days: 1
+      - name: Upload frontend unit coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: apps/web/coverage/lcov.info
-          flags: frontend
+          files: apps/web/coverage/unit/lcov.info
+          flags: frontend-unit
+          name: frontend-unit
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: true
 
@@ -92,13 +100,70 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.5'
       - run: bun ci
         working-directory: apps/web
-      - run: docker compose up -d --build --wait
+      - run: VITE_COVERAGE=1 docker compose up -d --build --wait
       - run: bun run --bun playwright install --with-deps chromium
         working-directory: apps/web
-      - run: make test-e2e
-      - run: make test-e2e-auth
+      - run: bun run coverage:e2e:clean
+        working-directory: apps/web
+      - run: PW_COVERAGE=1 make test-e2e
+      - run: VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e-auth
+      - run: bun run coverage:e2e:report
+        working-directory: apps/web
+      - name: Upload frontend E2E coverage HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-e2e-coverage-html
+          path: apps/web/coverage/e2e/
+          retention-days: 14
+      - name: Upload frontend E2E LCOV artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-e2e-lcov
+          path: apps/web/coverage/e2e/lcov.info
+          retention-days: 1
+      - name: Upload frontend E2E coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: apps/web/coverage/e2e/lcov.info
+          flags: frontend-e2e
+          name: frontend-e2e
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
+
+  frontend-coverage-merge:
+    runs-on: ubuntu-latest
+    needs: [frontend-tests, e2e-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download frontend unit LCOV
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-unit-lcov
+          path: apps/web/coverage/unit
+      - name: Download frontend E2E LCOV
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-e2e-lcov
+          path: apps/web/coverage/e2e
+      - name: Merge Unit + E2E frontend coverage
+        run: node scripts/merge-frontend-coverage.mjs
+        working-directory: apps/web
+      - name: Publish merged coverage summary
+        run: cat apps/web/coverage/merged/uncovered-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload merged frontend coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-merged-coverage
+          path: apps/web/coverage/merged/
+          retention-days: 14

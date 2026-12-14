@@ -50,6 +50,14 @@ coverage-integration:
 coverage-web:
     make coverage-web
 
+# Generate frontend E2E coverage report (Playwright)
+coverage-e2e-web:
+    make coverage-e2e-web
+
+# Merge frontend unit and E2E coverage reports
+coverage-merge-web:
+    make coverage-merge-web
+
 # Run backend integration coverage and frontend coverage
 coverage:
     make coverage-integration
