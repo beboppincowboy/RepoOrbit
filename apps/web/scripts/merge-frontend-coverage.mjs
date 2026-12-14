@@ -17,12 +17,28 @@ function createRecord(file) {
   };
 }
 
-function addBranchHit(branches, key, taken) {
-  const prev = branches.get(key);
-  if (prev === undefined || prev === null) {
-    branches.set(key, taken);
-  } else if (taken !== null) {
-    branches.set(key, prev + taken);
+// Branches are keyed by source line, holding that line's branch outcomes in report order.
+// Vitest (v8) and the Playwright converter number BRDA blocks differently, so block ids can't be matched.
+function addTaken(a, b) {
+  if (a === null) return b;
+  if (b === null) return a;
+  return a + b;
+}
+
+const coveredCount = (outcomes) => outcomes.filter((t) => t !== null && t > 0).length;
+
+/** Merges two reports' outcomes for one line; `mismatch` is true when their branch counts differ. */
+function mergeLineBranches(a, b) {
+  if (a.length === b.length) return { outcomes: a.map((t, i) => addTaken(t, b[i])), mismatch: false };
+  // Different branch counts can't be paired up: keep the better-covered side rather than double counting.
+  const keepB = coveredCount(b) > coveredCount(a) || (coveredCount(b) === coveredCount(a) && b.length > a.length);
+  return { outcomes: [...(keepB ? b : a)], mismatch: true };
+}
+
+function foldBranches(target, lineBranches) {
+  for (const [lineNo, outcomes] of lineBranches) {
+    const prev = target.get(lineNo);
+    target.set(lineNo, prev ? mergeLineBranches(prev, outcomes).outcomes : outcomes);
   }
 }
 
@@ -35,12 +51,18 @@ export function parseLcov(content) {
   let current = null;
   let lineFnCounts = new Map();
   let rawNameToKeys = new Map();
+  let lineBranches = new Map();
+  const flushBranches = () => {
+    if (current) foldBranches(current.branches, lineBranches);
+    lineBranches = new Map();
+  };
 
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
 
     if (line.startsWith('SF:')) {
+      flushBranches();
       const rawPath = line.slice(3);
       lineFnCounts = new Map();
       rawNameToKeys = new Map();
@@ -55,6 +77,7 @@ export function parseLcov(content) {
     }
 
     if (line === 'end_of_record') {
+      flushBranches();
       current = null;
       continue;
     }
@@ -96,12 +119,14 @@ export function parseLcov(content) {
       const hits = Number(hitsStr);
       current.lines.set(lineNo, (current.lines.get(lineNo) ?? 0) + hits);
     } else if (line.startsWith('BRDA:')) {
-      const [lineStr, blockStr, branchStr, takenStr] = line.slice(5).split(',');
-      const key = `${lineStr},${blockStr},${branchStr}`;
-      const taken = takenStr === '-' ? null : Number(takenStr);
-      addBranchHit(current.branches, key, taken);
+      const [lineStr, , , takenStr] = line.slice(5).split(',');
+      const lineNo = Number(lineStr);
+      const outcomes = lineBranches.get(lineNo) ?? [];
+      outcomes.push(takenStr === '-' ? null : Number(takenStr));
+      lineBranches.set(lineNo, outcomes);
     }
   }
+  flushBranches();
 
   return records;
 }
@@ -109,9 +134,24 @@ export function parseLcov(content) {
 export function mergeRecords(unitMap, e2eMap) {
   const allFiles = new Set([...unitMap.keys(), ...e2eMap.keys()]);
   const merged = new Map();
+  /** Lines whose branch counts differ between Unit and E2E; reported rather than silently summed. */
+  merged.branchMismatches = [];
 
   for (const file of [...allFiles].sort()) {
     const out = createRecord(file);
+    const unitBranches = unitMap.get(file)?.branches ?? new Map();
+    const e2eBranches = e2eMap.get(file)?.branches ?? new Map();
+    for (const lineNo of new Set([...unitBranches.keys(), ...e2eBranches.keys()])) {
+      const a = unitBranches.get(lineNo);
+      const b = e2eBranches.get(lineNo);
+      if (!a || !b) {
+        out.branches.set(lineNo, [...(a ?? b)]);
+        continue;
+      }
+      const { outcomes, mismatch } = mergeLineBranches(a, b);
+      out.branches.set(lineNo, outcomes);
+      if (mismatch) merged.branchMismatches.push({ file, line: lineNo, unit: a.length, e2e: b.length });
+    }
     for (const src of [unitMap.get(file), e2eMap.get(file)]) {
       if (!src) continue;
       for (const [lineNo, hits] of src.lines) {
@@ -126,9 +166,6 @@ export function mergeRecords(unitMap, e2eMap) {
           out.functions.set(key, { line: fn.line, name: fn.name, hits: fn.hits });
         }
       }
-      for (const [key, taken] of src.branches) {
-        addBranchHit(out.branches, key, taken);
-      }
     }
     merged.set(file, out);
   }
@@ -141,8 +178,9 @@ export function computeStats(record) {
   const linesCovered = [...record.lines.values()].filter((h) => h > 0).length;
   const funcsTotal = record.functions.size;
   const funcsCovered = [...record.functions.values()].filter((f) => f.hits > 0).length;
-  const branchesTotal = record.branches.size;
-  const branchesCovered = [...record.branches.values()].filter((b) => b !== null && b > 0).length;
+  const outcomes = [...record.branches.values()].flat();
+  const branchesTotal = outcomes.length;
+  const branchesCovered = coveredCount(outcomes);
 
   return {
     lines: { covered: linesCovered, total: linesTotal, pct: pct(linesCovered, linesTotal) },
@@ -206,8 +244,8 @@ function serializeLcov(recordsMap) {
     }
     chunks.push(`FNF:${stats.functions.total}`);
     chunks.push(`FNH:${stats.functions.covered}`);
-    for (const [key, taken] of record.branches.entries()) {
-      chunks.push(`BRDA:${key},${taken === null ? '-' : taken}`);
+    for (const [lineNo, outcomes] of [...record.branches.entries()].sort((a, b) => a[0] - b[0])) {
+      outcomes.forEach((taken, i) => chunks.push(`BRDA:${lineNo},0,${i},${taken === null ? '-' : taken}`));
     }
     chunks.push(`BRF:${stats.branches.total}`);
     chunks.push(`BRH:${stats.branches.covered}`);
@@ -219,6 +257,14 @@ function serializeLcov(recordsMap) {
     chunks.push('end_of_record');
   }
   return `${chunks.join('\n')}\n`;
+}
+
+/** Throws when a report has no included source lines (e.g. missing source maps), which would otherwise read as 100% (0/0). */
+export function assertHasSourceLines(label, records) {
+  const lines = [...records.values()].reduce((n, r) => n + r.lines.size, 0);
+  if (lines === 0) {
+    throw new Error(`${label} LCOV has no source lines under src/ — check that source maps were captured.`);
+  }
 }
 
 function main() {
@@ -233,6 +279,8 @@ function main() {
 
   const unitRecords = parseLcov(readFileSync(unitLcovPath, 'utf8'));
   const e2eRecords = parseLcov(readFileSync(e2eLcovPath, 'utf8'));
+  assertHasSourceLines('Unit', unitRecords);
+  assertHasSourceLines('E2E', e2eRecords);
   const mergedRecords = mergeRecords(unitRecords, e2eRecords);
 
   const totals = {
@@ -275,6 +323,12 @@ function main() {
     `| E2E (Playwright) | ${totals.e2e.lines.pct}% (${totals.e2e.lines.covered}/${totals.e2e.lines.total}) | ${totals.e2e.functions.pct}% | ${totals.e2e.branches.pct}% |`,
     `| **Merged** | **${totals.merged.lines.pct}% (${totals.merged.lines.covered}/${totals.merged.lines.total})** | **${totals.merged.functions.pct}%** | **${totals.merged.branches.pct}%** |`,
     '',
+    ...(mergedRecords.branchMismatches.length > 0
+      ? [
+          `> ${mergedRecords.branchMismatches.length} line(s) report different branch counts in Unit and E2E; the better-covered side was kept for each.`,
+          '',
+        ]
+      : []),
     '### Top Uncovered Frontend Files (sorted by merged line coverage)',
     '',
     '| File | Unit | E2E | Merged | Uncovered Lines |',
@@ -290,6 +344,9 @@ function main() {
 
   console.log(`Unit:   ${totals.unit.lines.pct}% lines (${totals.unit.lines.covered}/${totals.unit.lines.total})`);
   console.log(`E2E:    ${totals.e2e.lines.pct}% lines (${totals.e2e.lines.covered}/${totals.e2e.lines.total})`);
+  if (mergedRecords.branchMismatches.length > 0) {
+    console.warn(`Branch count mismatch on ${mergedRecords.branchMismatches.length} line(s); kept the better-covered side.`);
+  }
   console.log(`Merged: ${totals.merged.lines.pct}% lines (${totals.merged.lines.covered}/${totals.merged.lines.total})`);
 }
 

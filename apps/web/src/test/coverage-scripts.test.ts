@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error untyped Node ESM script
 import { isIncludedSource, normalizeSourcePath } from '../../scripts/coverage-paths.mjs';
 // @ts-expect-error untyped Node ESM script
-import { computeStats, mergeRecords, parseLcov } from '../../scripts/merge-frontend-coverage.mjs';
+import { assertHasSourceLines, computeStats, mergeRecords, parseLcov } from '../../scripts/merge-frontend-coverage.mjs';
 
 describe('coverage-paths', () => {
   it('strips tsr-split, tsr-shared, and query suffixes and excludes node_modules and cssurl', () => {
@@ -52,6 +52,29 @@ describe('merge-frontend-coverage', () => {
     expect(stats.lines).toEqual({ covered: 2, total: 2, pct: 100 });
     expect(stats.functions).toEqual({ covered: 2, total: 2, pct: 100 });
     expect(stats.branches).toEqual({ covered: 2, total: 2, pct: 100 });
+  });
+
+  it('matches branches by source line when Vitest (v8) and Playwright number blocks differently', () => {
+    // v8 numbers blocks per file; the E2E converter numbers them per line. Same two branches on line 7.
+    const unitLcov = ['SF:src/a.ts', 'DA:7,1', 'BRDA:7,3,0,1', 'BRDA:7,3,1,0', 'end_of_record'].join('\n');
+    const e2eLcov = ['SF:src/a.ts', 'DA:7,1', 'BRDA:7,0,0,0', 'BRDA:7,0,1,4', 'end_of_record'].join('\n');
+
+    const stats = computeStats(mergeRecords(parseLcov(unitLcov), parseLcov(e2eLcov)).get('src/a.ts'));
+    expect(stats.branches).toEqual({ covered: 2, total: 2, pct: 100 });
+  });
+
+  it('keeps the better-covered side, without double counting, when branch counts on a line differ', () => {
+    const unitLcov = ['SF:src/a.ts', 'DA:7,1', 'BRDA:7,0,0,1', 'BRDA:7,0,1,0', 'end_of_record'].join('\n');
+    const e2eLcov = ['SF:src/a.ts', 'DA:7,1', 'BRDA:7,0,0,1', 'BRDA:7,0,1,1', 'BRDA:7,0,2,0', 'end_of_record'].join('\n');
+
+    const merged = mergeRecords(parseLcov(unitLcov), parseLcov(e2eLcov));
+    expect(computeStats(merged.get('src/a.ts')).branches).toEqual({ covered: 2, total: 3, pct: 66.67 });
+    expect(merged.branchMismatches).toEqual([{ file: 'src/a.ts', line: 7, unit: 2, e2e: 3 }]);
+  });
+
+  it('rejects a report with no source lines instead of scoring it 100%', () => {
+    expect(() => assertHasSourceLines('E2E', parseLcov('SF:node_modules/x.js\nDA:1,1\nend_of_record'))).toThrow(/E2E/);
+    expect(() => assertHasSourceLines('Unit', parseLcov('SF:src/a.ts\nDA:1,0\nend_of_record'))).not.toThrow();
   });
 });
 
