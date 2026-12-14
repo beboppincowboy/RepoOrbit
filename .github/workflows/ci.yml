@@ -43,6 +43,15 @@ jobs:
         with:
           go-version: '1.27.5'
       - run: make test-integration-ci
+      - name: Upload backend test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v5
+        with:
+          report_type: test_results
+          files: backend/junit.xml
+          flags: backend
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload backend coverage HTML
         uses: actions/upload-artifact@v4
         with:
@@ -78,6 +87,7 @@ jobs:
         with:
           report_type: test_results
           files: apps/web/test-results/unit-junit.xml
+          disable_search: true
           flags: frontend-unit
           token: ${{ secrets.CODECOV_TOKEN }}
       - name: Upload frontend unit coverage HTML
@@ -133,6 +143,7 @@ jobs:
         with:
           report_type: test_results
           files: apps/web/test-results/e2e-junit.xml,apps/web/test-results/e2e-auth-junit.xml
+          disable_search: true
           flags: frontend-e2e
           token: ${{ secrets.CODECOV_TOKEN }}
       - run: bun run coverage:e2e:report
