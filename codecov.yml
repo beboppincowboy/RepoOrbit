@@ -1,0 +1,20 @@
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+
+    patch:
+      default:
+        target: 80%
+        threshold: 0%
+
+ignore:
+  - "backend/graphql/generated.go"
+  - "backend/graphql/model/**"
+  - "backend/internal/db/**"
+  - "backend/internal/testutil/**"
+  - "apps/web/src/routeTree.gen.ts"
+  - "apps/web/src/shared/test/**"
+  - "apps/web/src/test/**"

@@ -7,6 +7,9 @@ test-results/
 secrets/
 apps/web/dist/
 apps/web/.tanstack/
+apps/web/coverage/
+backend/coverage*.out
+backend/coverage*.html
 
 # Local-only docs
 docs/

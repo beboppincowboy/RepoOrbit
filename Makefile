@@ -1,5 +1,6 @@
 export GOTOOLCHAIN := go1.27.5
-.PHONY: check generate test test-integration test-e2e test-e2e-auth test-race vuln
+DATABASE_URL ?= postgres://repoorbit:repoorbit@localhost:54329/repoorbit?sslmode=disable
+.PHONY: check generate test test-integration test-integration-race test-integration-ci test-e2e test-e2e-auth test-race coverage coverage-integration test-unit-web coverage-web vuln
 
 generate:
 	cd backend && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.29.0 generate && go tool gqlgen generate
@@ -13,12 +14,26 @@ vuln:
 	cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 test:
 	cd backend && go test ./...
-test-integration: DATABASE_URL ?= postgres://repoorbit:repoorbit@localhost:54329/repoorbit?sslmode=disable
 test-integration:
 	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -tags=integration ./...
+test-integration-race:
+	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 ./...
+test-integration-ci:
+	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -race -tags=integration -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out ./...
 test-e2e-auth:
 	./scripts/e2e-auth.sh
 test-e2e:
 	cd apps/web && bun run test:e2e
 test-race:
 	cd backend && go test -race ./...
+coverage:
+	cd backend && go test -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+	cd backend && go tool cover -func=coverage.out
+	cd backend && go tool cover -html=coverage.out -o coverage.html
+coverage-integration:
+	cd backend && DATABASE_URL='$(DATABASE_URL)' go test -tags=integration -covermode=atomic -coverpkg=./... -coverprofile=coverage-integration.out ./...
+	cd backend && go tool cover -func=coverage-integration.out
+test-unit-web:
+	cd apps/web && bun run test:unit
+coverage-web:
+	cd apps/web && bun run test:coverage

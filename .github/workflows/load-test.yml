@@ -1,0 +1,21 @@
+name: Load Test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Demo stack
+        run: docker compose up -d --build --wait
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+      - name: Run k6 GraphQL load test
+        run: k6 run tests/load/graphql.js
+      - name: Tear down Demo stack
+        if: always()
+        run: docker compose down -v
