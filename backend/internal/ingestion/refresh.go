@@ -401,7 +401,6 @@ func (d *Deps) requireOwnerStillFollows(ctx context.Context, q *db.Queries, repo
 	return err
 }
 
-// checkActivityAccess verifies both grants for the repository using the page's user token and RepoAccess.
 func (d *Deps) checkActivityAccess(ctx context.Context, uid, repoID int64, token string) repositories.Decision {
 	repo, err := d.RepoAccess.FetchRepo(githubapp.WithCredentialContext(ctx, "user", uid), token, repoID)
 	var api *githubapp.APIError

@@ -13,18 +13,15 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-// activityPage is one fetched page of a repository-wide event stream.
 type activityPage[T any] struct {
 	items []T
 	next  string
 }
 
-// eventStream is one repository-wide event resource: how a page is listed and how its items are committed.
 type eventStream[T any] struct {
 	resource string
 	fetch    func(ctx context.Context, token, fullName, cursor string, since time.Time) ([]T, string, error)
-	// commit writes the page's items inside the fenced transaction and returns the source IDs the scan saw.
-	commit func(ctx context.Context, tx pgx.Tx, repoID int64, started time.Time, items []T) ([]int64, error)
+	commit   func(ctx context.Context, tx pgx.Tx, repoID int64, started time.Time, items []T) ([]int64, error)
 }
 
 func supportedIssueEvent(event string) bool {
@@ -141,7 +138,6 @@ func syncEventResource[T any](ctx context.Context, d *Deps, job jobs.Job, fence 
 	return &jobs.Defer{RetryAt: d.Clock.Now(), Reason: "continue"}
 }
 
-// commitReleases upserts a page's published releases.
 func commitReleases(ctx context.Context, tx pgx.Tx, repoID int64, started time.Time, items []githubapp.Release) ([]int64, error) {
 	ids := []int64{}
 	for _, v := range items {
@@ -168,7 +164,6 @@ func commitReleases(ctx context.Context, tx pgx.Tx, repoID int64, started time.T
 	return ids, nil
 }
 
-// commitComments upserts a page's issue comments.
 func commitComments(ctx context.Context, tx pgx.Tx, repoID int64, started time.Time, items []githubapp.IssueComment) ([]int64, error) {
 	ids := []int64{}
 	for _, c := range items {
@@ -180,7 +175,6 @@ func commitComments(ctx context.Context, tx pgx.Tx, repoID int64, started time.T
 			return nil, err
 		}
 		ids = append(ids, c.ID)
-		// The activity_comments tombstone trigger skips a comment a signed webhook deleted.
 		_, err = tx.Exec(ctx, `INSERT INTO activity_comments(source_id,repository_id,issue_number,body,html_url,created_at,updated_at,author_id,author_login,author_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(source_id) DO UPDATE SET body=EXCLUDED.body,html_url=EXCLUDED.html_url,updated_at=EXCLUDED.updated_at,author_id=EXCLUDED.author_id,author_login=EXCLUDED.author_login,author_type=EXCLUDED.author_type WHERE activity_comments.repository_id=EXCLUDED.repository_id AND activity_comments.updated_at<EXCLUDED.updated_at`, c.ID, repoID, c.IssueNumber, c.Body, c.HTMLURL, c.CreatedAt, c.UpdatedAt, aid, login, kind)
 		if err != nil {
 			return nil, err
@@ -189,7 +183,6 @@ func commitComments(ctx context.Context, tx pgx.Tx, repoID int64, started time.T
 	return ids, nil
 }
 
-// commitIssueEvents inserts a page's supported issue events.
 func commitIssueEvents(ctx context.Context, tx pgx.Tx, repoID int64, started time.Time, items []githubapp.IssueEvent) ([]int64, error) {
 	ids := []int64{}
 	for _, v := range items {

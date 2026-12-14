@@ -101,6 +101,7 @@ UPDATE activity_resources SET
  phase=CASE WHEN NOT rescan_requested AND (sqlc.arg(single_page)::boolean OR previous_scan=current_scan) THEN 'current' ELSE 'catchup' END,
  watermark=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
  last_success_at=CASE WHEN sqlc.arg(single_page)::boolean OR previous_scan=current_scan THEN sqlc.arg(finished_at)::timestamptz ELSE last_success_at END,
+ repair_pending=CASE WHEN NOT rescan_requested AND (sqlc.arg(single_page)::boolean OR previous_scan=current_scan) THEN false ELSE repair_pending END,
  rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
@@ -135,17 +136,16 @@ WHERE activity_resources.repository_id=sqlc.arg(repository_id) AND activity_reso
 DELETE FROM activity_resources WHERE repository_id=sqlc.arg(repository_id) AND resource=ANY(sqlc.arg(resources)::text[]);
 
 -- name: GetRepairEpoch :one
--- The forced-repair flag of a stream; read before its children are fetched.
 SELECT repair_epoch FROM activity_resources WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource);
 
 -- name: RequestChildRepair :exec
--- A manual refresh: every stored child of these streams is fetched again. A traversal already under way replays, since
--- it may be past the parents whose children are now stale. The caller holds the checkpoint locks.
--- Invalidate even a first page still in flight, before it has a cursor or start time.
 UPDATE activity_resources SET repair_epoch=repair_epoch+1,
+ repair_pending=true,
  generation=generation+CASE WHEN phase='current' THEN 0 ELSE 1 END,
  rescan_requested=rescan_requested OR (phase <> 'current' AND (scan_started_at IS NOT NULL OR cursor <> ''))
-WHERE repository_id=sqlc.arg(repository_id) AND resource IN ('actions','deployments','issues');
+WHERE repository_id=sqlc.arg(repository_id)
+ AND resource IN ('actions','deployments','issues')
+ AND (phase='current' OR NOT repair_pending);
 
 -- name: ListChildRepairStates :many
 SELECT parent_id,parent_version,complete,dirty_generation,processed_generation,repair_epoch,repair_due_at,previous_scan
@@ -153,8 +153,6 @@ FROM activity_children
 WHERE repository_id=sqlc.arg(repository_id) AND resource=sqlc.arg(resource) AND parent_id=ANY(sqlc.arg(parent_ids)::bigint[]);
 
 -- name: CommitRepairedChild :exec
--- One fetch of a parent's children. processed_generation and repair_epoch are the values read before the fetch, so a
--- bump that arrived during it stays pending. dirty_generation is never written here.
 INSERT INTO activity_children(repository_id,resource,parent_id,parent_number,parent_version,complete,processed_generation,repair_epoch,repair_due_at,previous_scan,watermark,last_success_at)
 VALUES(sqlc.arg(repository_id),sqlc.arg(resource),sqlc.arg(parent_id),sqlc.arg(parent_number),sqlc.arg(parent_version),sqlc.arg(complete),sqlc.arg(processed_generation),sqlc.arg(repair_epoch),sqlc.arg(repair_due_at),sqlc.arg(listed)::bigint[],sqlc.arg(fetched_at),sqlc.arg(fetched_at))
 ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
@@ -165,7 +163,6 @@ ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET
  last_success_at=EXCLUDED.last_success_at;
 
 -- name: MarkChildIncomplete :exec
--- A skipped child fetch: keep what is stored and try again.
 INSERT INTO activity_children(repository_id,resource,parent_id,parent_number)
 VALUES(sqlc.arg(repository_id),sqlc.arg(resource),sqlc.arg(parent_id),sqlc.arg(parent_number))
 ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET complete=false;
@@ -193,7 +190,6 @@ WHERE a.repository_id=sqlc.arg(repository_id) AND a.resource='deployments'
 ON CONFLICT(repository_id,resource,parent_id) DO UPDATE SET dirty_generation=activity_children.dirty_generation+1;
 
 -- name: ListDueIssueTimelines :many
--- Stored open or in-boundary issues whose timeline needs a read, whether or not an issue page still lists them.
 SELECT i.source_id AS parent_id,i.number AS parent_number,COALESCE(c.dirty_generation,0)::bigint AS dirty_generation,i.updated_at
 FROM activity_issues i
 LEFT JOIN activity_children c ON c.repository_id=i.repository_id AND c.parent_id=i.source_id AND c.resource='issue_timelines'
@@ -213,8 +209,7 @@ SELECT phase,cursor,generation FROM activity_resources
 WHERE repository_id=sqlc.arg(repository_id) AND resource='issues' FOR UPDATE;
 
 -- name: StartIssueTimelineSweep :exec
--- Only a converged stream sweeps; one that still owes a listing pass sweeps when that pass converges.
-UPDATE activity_resources SET phase='catchup',page=1,cursor=sqlc.arg(cursor),previous_scan=NULL
+UPDATE activity_resources SET phase='catchup',page=1,cursor=sqlc.arg(cursor),previous_scan=NULL,repair_pending=sqlc.arg(repair_pending)
 WHERE repository_id=sqlc.arg(repository_id) AND resource='issues' AND phase='current';
 
 -- name: AdvanceIssueTimelineSweep :exec
@@ -223,6 +218,7 @@ WHERE repository_id=sqlc.arg(repository_id) AND resource='issues';
 
 -- name: FinishIssueTimelineSweep :exec
 UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,
+ repair_pending=CASE WHEN rescan_requested THEN repair_pending ELSE false END,
  rescan_requested=false,cursor='',last_error_code=NULL
 WHERE repository_id=sqlc.arg(repository_id) AND resource='issues';
 

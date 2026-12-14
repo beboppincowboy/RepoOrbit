@@ -1,8 +1,6 @@
 -- +goose Up
 ALTER TABLE workflow_runs ADD COLUMN run_attempt bigint NOT NULL DEFAULT 0;
--- The forced-repair flag of a manual refresh. It only grows: a child fetched under an older value is fetched again, so
--- a force that arrives in the middle of a scan is never cleared by that scan.
-ALTER TABLE activity_resources ADD COLUMN repair_epoch bigint NOT NULL DEFAULT 0;
+ALTER TABLE activity_resources ADD COLUMN repair_epoch bigint NOT NULL DEFAULT 0, ADD COLUMN repair_pending boolean NOT NULL DEFAULT false;
 ALTER TABLE activity_children DROP CONSTRAINT activity_children_resource_check;
 ALTER TABLE activity_children ADD CONSTRAINT activity_children_resource_check
  CHECK (resource IN ('reviews', 'comments', 'actions_jobs', 'deployment_statuses', 'issue_timelines'));
@@ -12,7 +10,6 @@ ALTER TABLE activity_children
  ADD COLUMN processed_generation bigint NOT NULL DEFAULT 0,
  ADD COLUMN repair_epoch bigint NOT NULL DEFAULT 0,
  ADD COLUMN repair_due_at timestamptz;
--- Issue catch-up stops listing unchanged issues, so the timeline sweep needs a row for every issue already stored.
 INSERT INTO activity_children (repository_id, resource, parent_id, parent_number)
 SELECT i.repository_id, 'issue_timelines', i.source_id, i.number
 FROM activity_issues i JOIN repositories r ON r.id = i.repository_id
@@ -30,5 +27,5 @@ ALTER TABLE activity_children
  DROP COLUMN parent_version;
 ALTER TABLE activity_children DROP CONSTRAINT activity_children_resource_check;
 ALTER TABLE activity_children ADD CONSTRAINT activity_children_resource_check CHECK (resource IN ('reviews', 'comments'));
-ALTER TABLE activity_resources DROP COLUMN repair_epoch;
+ALTER TABLE activity_resources DROP COLUMN repair_pending, DROP COLUMN repair_epoch;
 ALTER TABLE workflow_runs DROP COLUMN run_attempt;

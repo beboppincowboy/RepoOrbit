@@ -66,8 +66,6 @@ type CommitRepairedChildParams struct {
 	FetchedAt           pgtype.Timestamptz
 }
 
-// One fetch of a parent's children. processed_generation and repair_epoch are the values read before the fetch, so a
-// bump that arrived during it stays pending. dirty_generation is never written here.
 func (q *Queries) CommitRepairedChild(ctx context.Context, arg CommitRepairedChildParams) error {
 	_, err := q.db.Exec(ctx, commitRepairedChild,
 		arg.RepositoryID,
@@ -187,6 +185,7 @@ UPDATE activity_resources SET
  phase=CASE WHEN NOT rescan_requested AND ($1::boolean OR previous_scan=current_scan) THEN 'current' ELSE 'catchup' END,
  watermark=CASE WHEN $1::boolean OR previous_scan=current_scan THEN scan_started_at ELSE watermark END,
  last_success_at=CASE WHEN $1::boolean OR previous_scan=current_scan THEN $2::timestamptz ELSE last_success_at END,
+ repair_pending=CASE WHEN NOT rescan_requested AND ($1::boolean OR previous_scan=current_scan) THEN false ELSE repair_pending END,
  rescan_requested=false,previous_scan=CASE WHEN rescan_requested THEN NULL ELSE current_scan END,current_scan='{}',scan_started_at=NULL,page=1,cursor=''
 WHERE repository_id=$3 AND resource=$4
 `
@@ -210,6 +209,7 @@ func (q *Queries) FinishActivityScan(ctx context.Context, arg FinishActivityScan
 
 const finishIssueTimelineSweep = `-- name: FinishIssueTimelineSweep :exec
 UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,
+ repair_pending=CASE WHEN rescan_requested THEN repair_pending ELSE false END,
  rescan_requested=false,cursor='',last_error_code=NULL
 WHERE repository_id=$1 AND resource='issues'
 `
@@ -267,7 +267,6 @@ type GetRepairEpochParams struct {
 	Resource     string
 }
 
-// The forced-repair flag of a stream; read before its children are fetched.
 func (q *Queries) GetRepairEpoch(ctx context.Context, arg GetRepairEpochParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getRepairEpoch, arg.RepositoryID, arg.Resource)
 	var repair_epoch int64
@@ -464,7 +463,6 @@ type ListDueIssueTimelinesRow struct {
 	UpdatedAt       pgtype.Timestamptz
 }
 
-// Stored open or in-boundary issues whose timeline needs a read, whether or not an issue page still lists them.
 func (q *Queries) ListDueIssueTimelines(ctx context.Context, arg ListDueIssueTimelinesParams) ([]ListDueIssueTimelinesRow, error) {
 	rows, err := q.db.Query(ctx, listDueIssueTimelines,
 		arg.RepositoryID,
@@ -697,7 +695,6 @@ type MarkChildIncompleteParams struct {
 	ParentNumber int64
 }
 
-// A skipped child fetch: keep what is stored and try again.
 func (q *Queries) MarkChildIncomplete(ctx context.Context, arg MarkChildIncompleteParams) error {
 	_, err := q.db.Exec(ctx, markChildIncomplete,
 		arg.RepositoryID,
@@ -872,14 +869,14 @@ func (q *Queries) ReopenReviewChild(ctx context.Context, arg ReopenReviewChildPa
 
 const requestChildRepair = `-- name: RequestChildRepair :exec
 UPDATE activity_resources SET repair_epoch=repair_epoch+1,
+ repair_pending=true,
  generation=generation+CASE WHEN phase='current' THEN 0 ELSE 1 END,
  rescan_requested=rescan_requested OR (phase <> 'current' AND (scan_started_at IS NOT NULL OR cursor <> ''))
-WHERE repository_id=$1 AND resource IN ('actions','deployments','issues')
+WHERE repository_id=$1
+ AND resource IN ('actions','deployments','issues')
+ AND (phase='current' OR NOT repair_pending)
 `
 
-// A manual refresh: every stored child of these streams is fetched again. A traversal already under way replays, since
-// it may be past the parents whose children are now stale. The caller holds the checkpoint locks.
-// Invalidate even a first page still in flight, before it has a cursor or start time.
 func (q *Queries) RequestChildRepair(ctx context.Context, repositoryID int64) error {
 	_, err := q.db.Exec(ctx, requestChildRepair, repositoryID)
 	return err
@@ -934,18 +931,18 @@ func (q *Queries) SetCredentialThrottle(ctx context.Context, arg SetCredentialTh
 }
 
 const startIssueTimelineSweep = `-- name: StartIssueTimelineSweep :exec
-UPDATE activity_resources SET phase='catchup',page=1,cursor=$1,previous_scan=NULL
-WHERE repository_id=$2 AND resource='issues' AND phase='current'
+UPDATE activity_resources SET phase='catchup',page=1,cursor=$1,previous_scan=NULL,repair_pending=$2
+WHERE repository_id=$3 AND resource='issues' AND phase='current'
 `
 
 type StartIssueTimelineSweepParams struct {
-	Cursor       string
-	RepositoryID int64
+	Cursor        string
+	RepairPending bool
+	RepositoryID  int64
 }
 
-// Only a converged stream sweeps; one that still owes a listing pass sweeps when that pass converges.
 func (q *Queries) StartIssueTimelineSweep(ctx context.Context, arg StartIssueTimelineSweepParams) error {
-	_, err := q.db.Exec(ctx, startIssueTimelineSweep, arg.Cursor, arg.RepositoryID)
+	_, err := q.db.Exec(ctx, startIssueTimelineSweep, arg.Cursor, arg.RepairPending, arg.RepositoryID)
 	return err
 }
 

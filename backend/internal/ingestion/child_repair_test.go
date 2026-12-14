@@ -93,10 +93,9 @@ func TestJobsConfirmed(t *testing.T) {
 	}
 }
 
-// The commit records what was read before the fetch, never the row's current dirty generation.
 func TestChildPlanCommitKeepsSnapshot(t *testing.T) {
-	plan := childPlan{epoch: 4, now: time.Now(), due: time.Now().Add(time.Hour), states: map[int64]childState{7: {dirty: 12}}}
-	row := plan.commit(1, childRunJobs, 7, 3, "v", true, []int64{})
+	plan := childPlan{repoID: 1, resource: childRunJobs, epoch: 4, now: time.Now(), due: time.Now().Add(time.Hour), states: map[int64]childState{7: {dirty: 12}}}
+	row := plan.commit(7, 3, "v", true, []int64{})
 	if row.ProcessedGeneration != 12 || row.RepairEpoch != 4 || !row.RepairDueAt.Time.Equal(plan.due) || !row.FetchedAt.Time.Equal(plan.now) {
 		t.Fatalf("row = %+v", row)
 	}
@@ -123,7 +122,6 @@ func (f countingDelivery) FetchDeploymentStatuses(context.Context, string, strin
 	return nil, nil
 }
 
-// A skipped parent has no entry in the page's results, which the commit keeps apart from an empty listing.
 func TestDeliveryPageSkipsUnchangedParents(t *testing.T) {
 	now := time.Now().UTC()
 	calls := 0
@@ -142,7 +140,10 @@ func TestDeliveryPageSkipsUnchangedParents(t *testing.T) {
 		}
 		for _, stage := range []string{"runs", "deployments"} {
 			calls = 0
-			page, err := fetchDeliveryPage(context.Background(), NewChildPool(2, 8), fetcher, plan, "", "a/b", stage, "", now.Add(-time.Hour))
+			page, err := fetchDeliveryPage(context.Background(), deliveryPageFetch{
+				pool: NewChildPool(2, 8), fetcher: fetcher, plan: plan,
+				fullName: "a/b", stage: stage, boundary: now.Add(-time.Hour),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +151,7 @@ func TestDeliveryPageSkipsUnchangedParents(t *testing.T) {
 			if stillActive && stage == "deployments" {
 				want = 1
 			}
-			if got := len(page.jobs) + len(page.statuses); calls != want || got != want {
+			if got := len(page.fetchedJobs) + len(page.fetchedStatuses); calls != want || got != want {
 				t.Fatalf("%s active=%v: calls=%d entries=%d, want %d", stage, stillActive, calls, got, want)
 			}
 		}

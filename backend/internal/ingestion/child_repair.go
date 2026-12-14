@@ -11,8 +11,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/githubapp"
 )
 
-// Child histories that are fetched with their parent listing and repaired on their own schedule. Each has an
-// activity_children row per parent recording what was last fetched.
 const (
 	childRunJobs            = "actions_jobs"
 	childDeploymentStatuses = "deployment_statuses"
@@ -23,19 +21,16 @@ const (
 // ChildRepairWindow.
 const DefaultChildRepairWindow = 12 * time.Hour
 
-// childState is a child row as it was before a fetch. The zero value is a parent with no row yet.
 type childState struct {
 	complete  bool
-	version   string // the parent's version at the last fetch
-	dirty     int64  // bumped by a signal that the children changed
-	processed int64  // the dirty value read before the last fetch
-	epoch     int64  // the forced-repair flag read before the last fetch
+	version   string
+	dirty     int64
+	processed int64
+	epoch     int64
 	due       time.Time
-	listed    []int64 // the IDs of the last fetch
+	listed    []int64
 }
 
-// childNeedsFetch reports whether a parent's children must be read again. version is the parent's current version,
-// active whether its children can still change without the version changing, and epoch the stream's forced-repair flag.
 func childNeedsFetch(c childState, version string, active bool, epoch int64, now time.Time) bool {
 	return !c.complete || c.dirty > c.processed || c.epoch < epoch || active || c.version != version || !now.Before(c.due)
 }
@@ -54,34 +49,41 @@ func jobsConfirmed(paginated bool, previous, listed []int64) bool {
 	return !paginated || slices.Equal(previous, listed)
 }
 
-// childPlan is the state of one page's children, read before they are fetched: a signal that arrives during the fetch
-// stays newer than what the commit records.
 type childPlan struct {
+	repoID      int64
+	resource    string
 	epoch       int64
-	now, due    time.Time // when this fetch started, and when its result next needs a repair
+	now, due    time.Time
 	states      map[int64]childState
-	stillActive map[int64]bool // deployments whose stored state can still change
+	stillActive map[int64]bool
 }
 
 func (p childPlan) needs(id int64, version string, active bool) bool {
 	return childNeedsFetch(p.states[id], version, active || p.stillActive[id], p.epoch, p.now)
 }
 
-// commit is the row recording this plan's fetch of one parent's children.
-func (p childPlan) commit(repoID int64, resource string, id, number int64, version string, complete bool, listed []int64) db.CommitRepairedChildParams {
+func (p childPlan) needsTimeline(id int64, updatedAt time.Time) bool {
+	return p.needs(id, timeVersion(updatedAt), false)
+}
+
+func (p childPlan) commit(id, number int64, version string, complete bool, listed []int64) db.CommitRepairedChildParams {
 	return db.CommitRepairedChildParams{
-		RepositoryID: repoID, Resource: resource, ParentID: id, ParentNumber: number, ParentVersion: version, Complete: complete,
+		RepositoryID: p.repoID, Resource: p.resource, ParentID: id, ParentNumber: number, ParentVersion: version, Complete: complete,
 		ProcessedGeneration: p.states[id].dirty, RepairEpoch: p.epoch, Listed: listed,
 		RepairDueAt: pgtype.Timestamptz{Time: p.due, Valid: true}, FetchedAt: pgtype.Timestamptz{Time: p.now, Valid: true},
 	}
 }
 
-// childPlanner reads the plan for the parents of one page.
 type childPlanner func(ctx context.Context, resource string, ids []int64) (childPlan, error)
 
-// newChildPlan reads the stream's forced-repair flag for a fetch starting now.
-func (d *Deps) newChildPlan(ctx context.Context, repoID int64, stream string) (childPlan, error) {
-	epoch, err := db.New(d.Pool).GetRepairEpoch(ctx, db.GetRepairEpochParams{RepositoryID: repoID, Resource: stream})
+var resourceStream = map[string]string{
+	childRunJobs:            "actions",
+	childDeploymentStatuses: "deployments",
+	childIssueTimelines:     "issues",
+}
+
+func (d *Deps) newChildPlan(ctx context.Context, repoID int64, resource string) (childPlan, error) {
+	epoch, err := db.New(d.Pool).GetRepairEpoch(ctx, db.GetRepairEpochParams{RepositoryID: repoID, Resource: resourceStream[resource]})
 	if err != nil {
 		return childPlan{}, err
 	}
@@ -90,16 +92,15 @@ func (d *Deps) newChildPlan(ctx context.Context, repoID int64, stream string) (c
 		window = DefaultChildRepairWindow
 	}
 	now := d.Clock.Now()
-	return childPlan{epoch: epoch, now: now, due: now.Add(window), states: map[int64]childState{}}, nil
+	return childPlan{repoID: repoID, resource: resource, epoch: epoch, now: now, due: now.Add(window), states: map[int64]childState{}}, nil
 }
 
 func (d *Deps) childPlanner(repoID int64) childPlanner {
 	return func(ctx context.Context, resource string, ids []int64) (childPlan, error) {
 		if len(ids) == 0 {
-			return childPlan{}, nil
+			return childPlan{repoID: repoID, resource: resource}, nil
 		}
-		stream := map[string]string{childRunJobs: "actions", childDeploymentStatuses: "deployments", childIssueTimelines: "issues"}[resource]
-		plan, err := d.newChildPlan(ctx, repoID, stream)
+		plan, err := d.newChildPlan(ctx, repoID, resource)
 		if err != nil {
 			return childPlan{}, err
 		}

@@ -62,7 +62,7 @@ type webhookPayload struct {
 	Deployment struct {
 		ID          int64  `json:"id"`
 		Environment string `json:"environment"`
-	} `json:"deployment"` // read for deployment_status only
+	} `json:"deployment"`
 	Sender struct {
 		ID int64 `json:"id"`
 	} `json:"sender"`

@@ -223,10 +223,6 @@ func SignalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time)
 	return signalActivity(ctx, tx, repoID, now, true)
 }
 
-// signalActivity is the reconciliation entry point for polling and the Refresh action. It
-// reopens every caught-up stream for another catch-up scan from the retained boundary (a stream still
-// backfilling or catching up already rescans, so it is left alone) and enqueues the stream jobs. It never
-// revives dead work and never moves a deferred or paused job's run time earlier, so throttling holds.
 func signalActivity(ctx context.Context, tx pgx.Tx, repoID int64, now time.Time, forceRepair bool) (ActivityOutcome, error) {
 	ok, err := db.New(tx).HasEligibleSelection(ctx, repoID)
 	if err != nil || !ok {

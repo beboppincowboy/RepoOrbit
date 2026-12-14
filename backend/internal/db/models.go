@@ -152,6 +152,7 @@ type ActivityResource struct {
 	RescanRequested bool
 	FullScanAt      pgtype.Timestamptz
 	RepairEpoch     int64
+	RepairPending   bool
 }
 
 type ActivityReview struct {

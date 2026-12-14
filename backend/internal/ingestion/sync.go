@@ -14,14 +14,16 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-// issuePage is one fetched issue page. timelines holds, by issue ID, the timeline reads of the issues that needed one;
-// an issue without an entry keeps its stored links.
 type issuePage struct {
-	scanTime  time.Time
-	items     []githubapp.Issue
-	timelines map[int64]timelineResult
-	plan      childPlan
-	next      string
+	scanTime         time.Time
+	items            []githubapp.Issue
+	fetchedTimelines map[int64]timelineResult
+	plan             childPlan
+	next             string
+}
+
+func issueOutsideBoundary(issue githubapp.Issue, boundary time.Time) bool {
+	return issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))
 }
 
 // SyncIssues imports one page and its checkpoint under the claim, selection and access fences. Catch-up lists only the
@@ -84,11 +86,10 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if err != nil || d.IssueTimelines == nil {
 			return page, err
 		}
-		// Only eligible issues whose timeline is due take a pool slot.
 		var eligible []githubapp.Issue
 		var ids []int64
 		for _, issue := range page.items {
-			if issue.PullRequest != nil || issue.Number <= 0 || (issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary))) {
+			if issue.PullRequest != nil || issue.Number <= 0 || issueOutsideBoundary(issue, boundary) {
 				continue
 			}
 			eligible = append(eligible, issue)
@@ -100,8 +101,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		var dueIDs []int64
 		var numbers []int64
 		for _, issue := range eligible {
-			// An open issue is in the sweep's scope but is not by itself a reason to read its timeline again.
-			if page.plan.needs(issue.ID, timeVersion(issue.UpdatedAt), false) {
+			if page.plan.needsTimeline(issue.ID, issue.UpdatedAt) {
 				dueIDs = append(dueIDs, issue.ID)
 				numbers = append(numbers, issue.Number)
 			}
@@ -110,9 +110,9 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if linkErr != nil {
 			return issuePage{}, linkErr
 		}
-		page.timelines = make(map[int64]timelineResult, len(dueIDs))
+		page.fetchedTimelines = make(map[int64]timelineResult, len(dueIDs))
 		for i, result := range results {
-			page.timelines[dueIDs[i]] = result
+			page.fetchedTimelines[dueIDs[i]] = result
 		}
 		return page, nil
 	}, func(tx pgx.Tx, page issuePage) error {
@@ -121,8 +121,8 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		var storedPhase string
 		var storedCursor string
 		var storedGeneration int64
-		var firstPass bool
-		if err := tx.QueryRow(ctx, `SELECT page, phase, generation, cursor, previous_scan IS NULL FROM activity_resources WHERE repository_id=$1 AND resource='issues' FOR UPDATE`, repoID).Scan(&storedPage, &storedPhase, &storedGeneration, &storedCursor, &firstPass); err != nil {
+		var repairPending bool
+		if err := tx.QueryRow(ctx, `SELECT page, phase, generation, cursor, repair_pending FROM activity_resources WHERE repository_id=$1 AND resource='issues' FOR UPDATE`, repoID).Scan(&storedPage, &storedPhase, &storedGeneration, &storedCursor, &repairPending); err != nil {
 			return err
 		}
 		if storedPage != pageNum || storedPhase != phase || storedGeneration != generation || storedCursor != cursor {
@@ -136,7 +136,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 			if issue.ID <= 0 || issue.CreatedAt.IsZero() || issue.UpdatedAt.IsZero() {
 				return errors.New("invalid issue page")
 			}
-			if issue.State != "open" && issue.CreatedAt.Before(boundary) && issue.UpdatedAt.Before(boundary) && (issue.ClosedAt == nil || issue.ClosedAt.Before(boundary)) {
+			if issueOutsideBoundary(issue, boundary) {
 				continue
 			}
 			ids = append(ids, issue.ID)
@@ -147,7 +147,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 			if tombstoned {
 				continue
 			}
-			if result, read := page.timelines[issue.ID]; read {
+			if result, read := page.fetchedTimelines[issue.ID]; read {
 				if err := commitIssueTimeline(ctx, tx, page.plan, repoID, issue.ID, issue.Number, issue.UpdatedAt, result); err != nil {
 					return err
 				}
@@ -171,7 +171,7 @@ func (d *Deps) SyncIssues(ctx context.Context, job jobs.Job, fence jobs.ClaimFen
 		if err = db.New(tx).FinishActivityScan(ctx, db.FinishActivityScanParams{RepositoryID: repoID, Resource: "issues", SinglePage: cursor == "", FinishedAt: pgtype.Timestamptz{Time: now, Valid: true}}); err != nil {
 			return err
 		}
-		return d.startTimelineSweep(ctx, tx, repoID, boundary, now)
+		return d.startTimelineSweep(ctx, tx, repoID, boundary, now, repairPending)
 	})
 	if err != nil || !committed {
 		return err

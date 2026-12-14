@@ -13,7 +13,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/jobs"
 )
 
-// runJobs is one run's job listing; paginated says it took more than one response.
 type runJobs struct {
 	jobs      []githubapp.WorkflowJob
 	paginated bool
@@ -22,13 +21,24 @@ type runJobs struct {
 type deliveryPage struct {
 	workflows        []githubapp.Workflow
 	runs             []githubapp.WorkflowRun
-	jobs             map[int64]runJobs // only the runs whose jobs were fetched
+	fetchedJobs      map[int64]runJobs
 	deployments      []githubapp.Deployment
-	statuses         map[int64][]githubapp.DeploymentStatus // only the deployments whose statuses were fetched
+	fetchedStatuses  map[int64][]githubapp.DeploymentStatus
 	plan             childPlan
 	next             string
 	permissionDenied bool
 	jobsPaginated    bool
+}
+
+type deliveryPageFetch struct {
+	pool     *ChildPool
+	fetcher  DeliverySource
+	plan     childPlanner
+	token    string
+	fullName string
+	stage    string
+	query    string
+	boundary time.Time
 }
 
 func (d *Deps) SyncActions(ctx context.Context, job jobs.Job, fence jobs.ClaimFence) error {
@@ -77,7 +87,10 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	started := d.Clock.Now()
 	committed, denied := false, false
 	err = withEvidencePage(ctx, d, job, fence, repoID, func(ctx context.Context, token string, repo githubapp.Repo) (deliveryPage, error) {
-		p, fetchErr := fetchDeliveryPage(ctx, d.childPool(), d.Delivery, d.childPlanner(repoID), token, repo.FullName, stage, query, boundary)
+		p, fetchErr := fetchDeliveryPage(ctx, deliveryPageFetch{
+			pool: d.childPool(), fetcher: d.Delivery, plan: d.childPlanner(repoID),
+			token: token, fullName: repo.FullName, stage: stage, query: query, boundary: boundary,
+		})
 		if fetchErr == nil && p.next != "" && p.next == query {
 			fetchErr = errors.New("cyclic delivery pagination")
 		}
@@ -102,7 +115,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		committed = true
 		if p.permissionDenied {
 			denied = true
-			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
+			_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase='current',repair_pending=false,rescan_requested=false,page=1,cursor='',scan_started_at=NULL,previous_scan=NULL,current_scan='{}',watermark=NULL,last_error_code=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, CodePermissionDenied)
 			return err
 		}
 		ids, err := commitDeliveryStage(ctx, tx, repoID, stage, boundary, p)
@@ -115,12 +128,11 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 		}
 		if p.next != "" {
 			next := p.next
-			if resource == "actions" {
-				if stage == "workflows" {
-					next = "w:" + next
-				} else {
-					next = "r:" + next
-				}
+			switch stage {
+			case "workflows":
+				next = "w:" + next
+			case "runs":
+				next = "r:" + next
 			}
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET page=page+1,cursor=$3 WHERE repository_id=$1 AND resource=$2`, repoID, resource, next)
 			return err
@@ -147,7 +159,7 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 			_, err = tx.Exec(ctx, `UPDATE activity_resources SET cursor='r:',page=1,previous_scan=NULL,current_scan='{}' WHERE repository_id=$1 AND resource=$2`, repoID, resource)
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,rescan_requested=false,watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
+		_, err = tx.Exec(ctx, `UPDATE activity_resources SET phase=CASE WHEN rescan_requested THEN 'catchup' ELSE 'current' END,repair_pending=CASE WHEN rescan_requested THEN repair_pending ELSE false END,rescan_requested=false,watermark=scan_started_at,last_success_at=$3,cursor='',page=1,previous_scan=NULL,current_scan='{}',scan_started_at=NULL WHERE repository_id=$1 AND resource=$2`, repoID, resource, d.Clock.Now())
 		return err
 	})
 	if err != nil || !committed || denied {
@@ -156,63 +168,63 @@ func (d *Deps) syncDelivery(ctx context.Context, job jobs.Job, fence jobs.ClaimF
 	return &jobs.Defer{RetryAt: d.Clock.Now(), Reason: "continue"}
 }
 
-func fetchDeliveryPage(ctx context.Context, pool *ChildPool, fetcher DeliverySource, plan childPlanner, token, fullName, stage, query string, boundary time.Time) (deliveryPage, error) {
+func fetchDeliveryPage(ctx context.Context, req deliveryPageFetch) (deliveryPage, error) {
 	var p deliveryPage
 	var err error
-	switch stage {
+	switch req.stage {
 	case "workflows":
-		p.workflows, p.next, err = fetcher.FetchWorkflows(ctx, token, fullName, query)
+		p.workflows, p.next, err = req.fetcher.FetchWorkflows(ctx, req.token, req.fullName, req.query)
 		return p, err
 	case "runs":
-		p.runs, p.next, err = fetcher.FetchWorkflowRuns(ctx, token, fullName, query)
+		p.runs, p.next, err = req.fetcher.FetchWorkflowRuns(ctx, req.token, req.fullName, req.query)
 		if err != nil {
 			return p, err
 		}
 		// Newest first: once a page reaches past the boundary, later pages hold nothing to keep.
-		if n := len(p.runs); n > 0 && p.runs[n-1].CreatedAt.Before(boundary) {
+		if n := len(p.runs); n > 0 && p.runs[n-1].CreatedAt.Before(req.boundary) {
 			p.next = ""
 		}
 		var ids []int64
 		for _, run := range p.runs {
-			if !run.CreatedAt.Before(boundary) {
+			if !run.CreatedAt.Before(req.boundary) {
 				ids = append(ids, run.ID)
 			}
 		}
-		if p.plan, err = plan(ctx, childRunJobs, ids); err != nil {
+		if p.plan, err = req.plan(ctx, childRunJobs, ids); err != nil {
 			return p, err
 		}
 		var due []githubapp.WorkflowRun
 		for _, run := range p.runs {
-			if !run.CreatedAt.Before(boundary) && p.plan.needs(run.ID, runVersion(run), runActive(run.Status)) {
+			if !run.CreatedAt.Before(req.boundary) && p.plan.needs(run.ID, runVersion(run), runActive(run.Status)) {
 				due = append(due, run)
 			}
 		}
-		p.jobs, p.jobsPaginated, err = fetchWorkflowJobsForRuns(ctx, pool, fetcher, token, fullName, due)
+		p.fetchedJobs, p.jobsPaginated, err = fetchWorkflowJobsForRuns(ctx, req.pool, req.fetcher, req.token, req.fullName, due)
 		return p, err
 	default:
-		p.deployments, p.next, err = fetcher.FetchDeployments(ctx, token, fullName, query)
+		p.deployments, p.next, err = req.fetcher.FetchDeployments(ctx, req.token, req.fullName, req.query)
 		if err != nil {
 			return p, err
 		}
-		if n := len(p.deployments); n > 0 && p.deployments[n-1].CreatedAt.Before(boundary) {
+		if n := len(p.deployments); n > 0 && p.deployments[n-1].CreatedAt.Before(req.boundary) {
 			p.next = ""
 		}
 		var ids []int64
 		for _, dep := range p.deployments {
-			if !dep.CreatedAt.Before(boundary) {
+			if !dep.CreatedAt.Before(req.boundary) {
 				ids = append(ids, dep.ID)
 			}
 		}
-		if p.plan, err = plan(ctx, childDeploymentStatuses, ids); err != nil {
+		if p.plan, err = req.plan(ctx, childDeploymentStatuses, ids); err != nil {
 			return p, err
 		}
 		var due []githubapp.Deployment
 		for _, dep := range p.deployments {
-			if !dep.CreatedAt.Before(boundary) && p.plan.needs(dep.ID, timeVersion(dep.UpdatedAt), false) {
+			if !dep.CreatedAt.Before(req.boundary) && p.plan.needs(dep.ID, timeVersion(dep.UpdatedAt), false) {
 				due = append(due, dep)
 			}
 		}
-		p.statuses, err = fetchDeploymentStatusesForPage(ctx, pool, fetcher, token, fullName, due)
+		p.fetchedStatuses, err = fetchDeploymentStatusesForPage(ctx, req.pool, req.fetcher, req.token, req.fullName, due)
 		return p, err
 	}
 }
@@ -270,9 +282,9 @@ func commitDeliveryStage(ctx context.Context, tx pgx.Tx, repoID int64, stage str
 	case "workflows":
 		return commitWorkflows(ctx, tx, repoID, p.workflows)
 	case "runs":
-		return commitWorkflowRuns(ctx, tx, repoID, boundary, p.runs, p.jobs, p.plan)
+		return commitWorkflowRuns(ctx, tx, repoID, boundary, p)
 	default:
-		return commitDeployments(ctx, tx, repoID, boundary, p.deployments, p.statuses, p.plan)
+		return commitDeployments(ctx, tx, repoID, boundary, p)
 	}
 }
 
@@ -291,12 +303,10 @@ func commitWorkflows(ctx context.Context, tx pgx.Tx, repoID int64, workflows []g
 	return ids, nil
 }
 
-// commitWorkflowRuns stores a run page and returns its run IDs. A run whose jobs were fetched has its stored jobs
-// replaced here; a run without an entry keeps them.
-func commitWorkflowRuns(ctx context.Context, tx pgx.Tx, repoID int64, boundary time.Time, runs []githubapp.WorkflowRun, jobsByRun map[int64]runJobs, plan childPlan) ([]int64, error) {
+func commitWorkflowRuns(ctx context.Context, tx pgx.Tx, repoID int64, boundary time.Time, p deliveryPage) ([]int64, error) {
 	q := db.New(tx)
-	ids := make([]int64, 0, len(runs))
-	for _, v := range runs {
+	ids := make([]int64, 0, len(p.runs))
+	for _, v := range p.runs {
 		if v.ID <= 0 || v.WorkflowID <= 0 || v.CreatedAt.IsZero() || v.UpdatedAt.IsZero() {
 			return nil, errors.New("invalid workflow run")
 		}
@@ -310,7 +320,7 @@ func commitWorkflowRuns(ctx context.Context, tx pgx.Tx, repoID int64, boundary t
 			}
 		}
 		numbers := v.PullRequestNumbers(repoID)
-		fetched, read := jobsByRun[v.ID]
+		fetched, read := p.fetchedJobs[v.ID]
 		confirmed := false
 		listed := make([]int64, 0, len(fetched.jobs)) // never NULL: an empty listing deletes every job
 		if read {
@@ -322,8 +332,8 @@ func commitWorkflowRuns(ctx context.Context, tx pgx.Tx, repoID int64, boundary t
 			}
 			slices.Sort(listed)
 			listed = slices.Compact(listed)
-			confirmed = jobsConfirmed(fetched.paginated, plan.states[v.ID].listed, listed)
-			if err := q.CommitRepairedChild(ctx, plan.commit(repoID, childRunJobs, v.ID, v.RunNumber, runVersion(v), confirmed, listed)); err != nil {
+			confirmed = jobsConfirmed(fetched.paginated, p.plan.states[v.ID].listed, listed)
+			if err := q.CommitRepairedChild(ctx, p.plan.commit(v.ID, v.RunNumber, runVersion(v), confirmed, listed)); err != nil {
 				return nil, err
 			}
 		}
@@ -346,11 +356,9 @@ func commitWorkflowRuns(ctx context.Context, tx pgx.Tx, repoID int64, boundary t
 	return ids, nil
 }
 
-// commitDeployments stores a deployment page and returns its IDs. A deployment whose statuses were not fetched is left
-// as stored: its state comes from them.
-func commitDeployments(ctx context.Context, tx pgx.Tx, repoID int64, boundary time.Time, deployments []githubapp.Deployment, statusesByDeployment map[int64][]githubapp.DeploymentStatus, plan childPlan) ([]int64, error) {
-	ids := make([]int64, 0, len(deployments))
-	for _, v := range deployments {
+func commitDeployments(ctx context.Context, tx pgx.Tx, repoID int64, boundary time.Time, p deliveryPage) ([]int64, error) {
+	ids := make([]int64, 0, len(p.deployments))
+	for _, v := range p.deployments {
 		if v.ID <= 0 || v.CreatedAt.IsZero() || v.UpdatedAt.IsZero() {
 			return nil, errors.New("invalid deployment")
 		}
@@ -358,7 +366,7 @@ func commitDeployments(ctx context.Context, tx pgx.Tx, repoID int64, boundary ti
 			continue
 		}
 		ids = append(ids, v.ID)
-		statuses, read := statusesByDeployment[v.ID]
+		statuses, read := p.fetchedStatuses[v.ID]
 		if !read {
 			continue
 		}
@@ -366,7 +374,7 @@ func commitDeployments(ctx context.Context, tx pgx.Tx, repoID int64, boundary ti
 		if err != nil {
 			return nil, err
 		}
-		if err := db.New(tx).CommitRepairedChild(ctx, plan.commit(repoID, childDeploymentStatuses, v.ID, v.ID, timeVersion(v.UpdatedAt), true, nil)); err != nil {
+		if err := db.New(tx).CommitRepairedChild(ctx, p.plan.commit(v.ID, v.ID, timeVersion(v.UpdatedAt), true, nil)); err != nil {
 			return nil, err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO deployments(repository_id,source_id,environment,sha,ref,state,description,html_url,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(repository_id,source_id) DO UPDATE SET environment=excluded.environment,sha=excluded.sha,ref=excluded.ref,state=excluded.state,description=excluded.description,html_url=excluded.html_url,updated_at=excluded.updated_at WHERE deployments.updated_at<=excluded.updated_at`, repoID, v.ID, v.Environment, v.SHA, v.Ref, state, description, url, v.CreatedAt, updated)
@@ -410,7 +418,6 @@ func reconcileDeliveryStage(ctx context.Context, tx pgx.Tx, repoID int64, stage 
 		if _, err := tx.Exec(ctx, `DELETE FROM workflow_runs WHERE repository_id=$1 AND created_at >= $2 AND source_id NOT IN (SELECT unnest(current_scan) FROM activity_resources WHERE repository_id=$1 AND resource='actions')`, repoID, boundary); err != nil {
 			return err
 		}
-		// Jobs of a surviving run are replaced when they are fetched; only those left without a run go here.
 		q := db.New(tx)
 		if err := q.DeleteOrphanedRunJobs(ctx, repoID); err != nil {
 			return err

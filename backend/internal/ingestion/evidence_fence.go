@@ -16,7 +16,6 @@ import (
 	"github.com/repoorbit/repoorbit/backend/internal/repositories"
 )
 
-// Keep upstream request details out of formatted errors while preserving classification.
 type activityFetchError struct{ cause error }
 
 func (e *activityFetchError) Error() string { return "activity fetch failed" }
@@ -33,8 +32,6 @@ func recordFailureCode(ctx context.Context, fence jobs.ClaimFence, query string,
 	}
 }
 
-// withEvidencePage performs remote I/O outside the fenced transaction and rechecks access before committing. fetch
-// returns the typed page that commit receives.
 func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence jobs.ClaimFence, repoID int64, fetch func(context.Context, string, githubapp.Repo) (T, error), commit func(pgx.Tx, T) error) error {
 	q := db.New(d.Pool)
 	repo, err := q.GetSyncRepository(ctx, repoID)
@@ -98,20 +95,6 @@ func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence j
 			}
 			return &jobs.Defer{RetryAt: d.Clock.Now().Add(raceRetry), Reason: CodeAccessMoved}
 		}
-		fetchToken := token
-		installation := before.InstallationID
-		if d.InstallationCredentials != nil && installation != 0 {
-			fetchToken, err = d.InstallationCredentials.AccessToken(ctx, installation)
-			if err != nil {
-				fetchErr := d.installationFetchError(installation, fetchToken, err)
-				var deferred *jobs.Defer
-				if errors.As(fetchErr, &deferred) {
-					rateRetry = earlierRetry(rateRetry, deferred.RetryAt)
-					continue
-				}
-				return fetchErr
-			}
-		}
 		deferIfMoved := func(after repositories.Decision) (bool, error) {
 			if after.Allowed && after.InstallationID == before.InstallationID && after.Repo.Private == before.Repo.Private && after.Repo.FullName == before.Repo.FullName {
 				return false, nil
@@ -123,6 +106,26 @@ func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence j
 			}
 			return true, &jobs.Defer{RetryAt: d.Clock.Now().Add(raceRetry), Reason: CodeAccessMoved}
 		}
+		handleInstallErr := func(fetchErr error) (retry bool, out error) {
+			var deferred *jobs.Defer
+			if errors.As(fetchErr, &deferred) {
+				rateRetry = earlierRetry(rateRetry, deferred.RetryAt)
+				return true, nil
+			}
+			return false, fetchErr
+		}
+		fetchToken := token
+		installation := before.InstallationID
+		if d.InstallationCredentials != nil && installation != 0 {
+			fetchToken, err = d.InstallationCredentials.AccessToken(ctx, installation)
+			if err != nil {
+				if retry, out := handleInstallErr(d.installationFetchError(installation, fetchToken, err)); retry {
+					continue
+				} else {
+					return out
+				}
+			}
+		}
 		kind, credentialID := "user", uid
 		if d.InstallationCredentials != nil && installation != 0 {
 			kind, credentialID = "installation", installation
@@ -132,20 +135,17 @@ func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence j
 		if err != nil && fetchToken != token {
 			var api *githubapp.APIError
 			if errors.As(err, &api) && api.Unauthorized() {
-				after := d.checkActivityAccess(ctx, uid, repoID, token)
-				if !after.Unverified {
+				if after := d.checkActivityAccess(ctx, uid, repoID, token); !after.Unverified {
 					if moved, moveErr := deferIfMoved(after); moved {
 						return moveErr
 					}
 				}
 			}
-			fetchErr := d.installationFetchError(installation, fetchToken, err)
-			var deferred *jobs.Defer
-			if errors.As(fetchErr, &deferred) {
-				rateRetry = earlierRetry(rateRetry, deferred.RetryAt)
+			if retry, out := handleInstallErr(d.installationFetchError(installation, fetchToken, err)); retry {
 				continue
+			} else {
+				return out
 			}
-			return fetchErr
 		}
 		if err != nil {
 			var api *githubapp.APIError
@@ -160,7 +160,6 @@ func withEvidencePage[T any](ctx context.Context, d *Deps, job jobs.Job, fence j
 				}
 				continue
 			}
-			// The cause stays inspectable; the job's persisted reason and last_error_code are safe codes derived from it.
 			return &activityFetchError{cause: err}
 		}
 		after := d.checkActivityAccess(ctx, uid, repoID, token)
