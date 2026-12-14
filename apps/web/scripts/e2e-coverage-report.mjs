@@ -32,8 +32,19 @@ const mcr = new CoverageReport({
   sourcePath: normalizeSourcePath,
 });
 
+const assets = new Map();
 for (const file of rawFiles) {
   const data = JSON.parse(readFileSync(join(rawDir, file), 'utf8'));
+  for (const entry of data) {
+    if (!Object.hasOwn(entry, 'asset')) continue;
+    const id = entry.asset;
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error(`Invalid coverage asset in ${file}`);
+    if (!assets.has(id)) {
+      assets.set(id, readFileSync(join(rawDir, 'assets', id), 'utf8'));
+    }
+    Object.assign(entry, JSON.parse(assets.get(id)));
+    delete entry.asset;
+  }
   await mcr.add(data);
 }
 

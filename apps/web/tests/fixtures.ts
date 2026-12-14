@@ -1,28 +1,22 @@
+import { createHash } from 'node:crypto';
 import { test as base, expect, type Page, type Route } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { storeCoverageAsset } from './coverage-assets';
+import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rawCoverageDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'coverage', 'e2e-raw');
-const sourceMapCache = new Map<string, unknown | null>();
+const assetCache = new Map<string, Promise<string>>();
 
-async function fetchSourceMap(scriptUrl: string): Promise<unknown | null> {
-  if (sourceMapCache.has(scriptUrl)) {
-    return sourceMapCache.get(scriptUrl) ?? null;
-  }
+async function saveAsset(url: string, source?: string) {
+  let sourceMap;
   try {
-    const response = await fetch(`${scriptUrl}.map`);
-    if (!response.ok) {
-      sourceMapCache.set(scriptUrl, null);
-      return null;
-    }
-    const map = await response.json();
-    sourceMapCache.set(scriptUrl, map);
-    return map;
+    const response = await fetch(`${url}.map`);
+    if (response.ok) sourceMap = await response.json();
   } catch {
-    sourceMapCache.set(scriptUrl, null);
-    return null;
+    // Coverage is still usable without a source map.
   }
+  return storeCoverageAsset(rawCoverageDir, source, sourceMap);
 }
 
 export const test = base.extend<{ coverageCollector: void }>({
@@ -48,14 +42,18 @@ export const test = base.extend<{ coverageCollector: void }>({
         });
 
         const enriched = await Promise.all(
-          assetEntries.map(async (entry) => {
-            const sourceMap = await fetchSourceMap(entry.url);
-            return sourceMap ? { ...entry, sourceMap } : entry;
+          assetEntries.map(async ({ source, ...entry }) => {
+            const key = source === undefined ? entry.url : `${entry.url}:${createHash('sha256').update(source).digest('hex')}`;
+            let asset = assetCache.get(key);
+            if (!asset) {
+              asset = saveAsset(entry.url, source);
+              assetCache.set(key, asset);
+            }
+            return { ...entry, asset: await asset };
           }),
         );
 
         if (enriched.length > 0) {
-          await mkdir(rawCoverageDir, { recursive: true });
           const safeId = testInfo.testId.replace(/[^a-zA-Z0-9._-]+/g, '_');
           const outFile = join(rawCoverageDir, `${safeId}-w${testInfo.workerIndex}-r${testInfo.retry}.json`);
           await writeFile(outFile, JSON.stringify(enriched));

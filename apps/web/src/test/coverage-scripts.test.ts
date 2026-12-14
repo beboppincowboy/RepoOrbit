@@ -1,3 +1,7 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { storeCoverageAsset } from '../../tests/coverage-assets';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error untyped Node ESM script
 import { isIncludedSource, normalizeSourcePath } from '../../scripts/coverage-paths.mjs';
@@ -48,5 +52,22 @@ describe('merge-frontend-coverage', () => {
     expect(stats.lines).toEqual({ covered: 2, total: 2, pct: 100 });
     expect(stats.functions).toEqual({ covered: 2, total: 2, pct: 100 });
     expect(stats.branches).toEqual({ covered: 2, total: 2, pct: 100 });
+  });
+});
+
+describe('E2E coverage assets', () => {
+  it('shares identical assets and keeps changes to source or map separate', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coverage-assets-'));
+    try {
+      const map = { sources: ['first.ts'] };
+      const id = storeCoverageAsset(dir, 'first()', map);
+      expect(storeCoverageAsset(dir, 'first()', map)).toBe(id);
+      expect(storeCoverageAsset(dir, 'second()', map)).not.toBe(id);
+      expect(storeCoverageAsset(dir, 'first()')).not.toBe(id);
+      expect(readdirSync(join(dir, 'assets'))).toHaveLength(3);
+      expect(JSON.parse(readFileSync(join(dir, 'assets', id), 'utf8'))).toEqual({ source: 'first()', sourceMap: map });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
