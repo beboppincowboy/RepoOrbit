@@ -50,6 +50,14 @@ coverage-integration:
 coverage-web:
     make coverage-web
 
+# Generate frontend E2E coverage report (Playwright)
+coverage-e2e-web:
+    make coverage-e2e-web
+
+# Merge frontend unit and E2E coverage reports
+coverage-merge-web:
+    make coverage-merge-web
+
 # Run backend integration coverage and frontend coverage
 coverage:
     make coverage-integration
@@ -75,5 +83,13 @@ up:
 down:
     docker compose down
 
-# Run the full CI pipeline locally (mirrors .github/workflows/ci.yml)
-ci: check test test-race coverage-web up test-integration-ci test-e2e test-e2e-auth
+# Run E2E tests with coverage against a coverage build, then write coverage/e2e (matches CI's e2e-tests job)
+coverage-e2e:
+    VITE_COVERAGE=1 docker compose up -d --build --wait
+    cd apps/web && bun run coverage:e2e:clean
+    VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e
+    VITE_COVERAGE=1 PW_COVERAGE=1 make test-e2e-auth
+    make coverage-e2e-web
+
+# Run the full CI pipeline locally (mirrors .github/workflows/ci.yml, including merged Unit + E2E coverage)
+ci: check test test-race coverage-web coverage-e2e test-integration-ci coverage-merge-web

@@ -14,3 +14,4 @@ backend/coverage*.html
 # Local-only docs
 docs/
 GLOSSARY.md
+backend/junit.xml

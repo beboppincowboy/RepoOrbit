@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 import { listed, mockOwned, mockSession, mockStarred, signedIn, signedOut } from './mocks';
 
 // Direct links and reloads work through the production server (the shell is served for every path).

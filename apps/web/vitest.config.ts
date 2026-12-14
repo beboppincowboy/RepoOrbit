@@ -7,9 +7,12 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
+    reporters: process.env.CI ? ['default', 'junit'] : ['default'],
+    outputFile: { junit: './test-results/unit-junit.xml' },
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'html', 'lcov'],
+      reportsDirectory: './coverage/unit',
+      reporter: ['text', 'html', 'lcov', 'json-summary'],
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
         '**/*.d.ts',
@@ -19,10 +22,14 @@ export default defineConfig({
         'src/test/**',
       ],
       thresholds: {
-        lines: 19,
-        functions: 15,
-        statements: 19,
-        branches: 15,
+        // 60% is the bottom line for every metric.
+        lines: 60,
+        functions: 60,
+        statements: 60,
+        branches: 60,
+        // Core logic is cheap to test and shared by everything: hold it to a higher bar.
+        'src/shared/{api,utils}/**': { lines: 90, functions: 90, statements: 90, branches: 80 },
+        'src/features/**': { lines: 60, functions: 60, statements: 60, branches: 60 },
       },
     },
   },

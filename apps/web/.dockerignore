@@ -3,3 +3,4 @@ dist
 .tanstack
 test-results
 playwright-report
+coverage

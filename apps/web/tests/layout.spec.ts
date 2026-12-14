@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page } from './fixtures';
 import { demo, listed, mockOwned, mockSelected, mockSession, mockStarred, selectedRepo, signedIn } from './mocks';
 
 // The page itself never scrolls: the shell fits the viewport, and only inner lists scroll.

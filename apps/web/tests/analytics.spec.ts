@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 import { mockSelected, mockSession, selectedRepo, signedIn } from './mocks';
 
 // Workspace (U5c) against a mocked GraphQL API: coverage display, review state, contributors, timeline gap, access and polling.

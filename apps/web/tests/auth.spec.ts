@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 // Runs only under scripts/e2e-auth.sh, which starts a fake GitHub and the API in real-auth mode (E2E_AUTH_URL is set).
 test.skip(!process.env.E2E_AUTH_URL, 'needs scripts/e2e-auth.sh');

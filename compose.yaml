@@ -56,7 +56,10 @@ services:
       timeout: 3s
       retries: 20
   web:
-    build: ./apps/web
+    build:
+      context: ./apps/web
+      args:
+        VITE_COVERAGE: ${VITE_COVERAGE:-0}
     environment:
       API_ORIGIN: http://api:8080
     ports: ["127.0.0.1:3000:3000"]

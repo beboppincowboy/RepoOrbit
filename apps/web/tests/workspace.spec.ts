@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 // Needs the API in Demo mode with the seeded orbit/example activity.
 test("opens the demo repository workspace with seeded figures and keeps window and tab in the URL", async ({ page }) => {
