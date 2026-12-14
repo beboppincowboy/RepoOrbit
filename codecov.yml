@@ -19,6 +19,19 @@ coverage:
           - frontend-e2e
         target: auto
         threshold: 1%
+      # 60% is the bottom line: each area must stay at or above it, on top of the no-drop checks above.
+      backend-floor:
+        flags:
+          - backend
+        target: 60%
+      frontend-unit-floor:
+        flags:
+          - frontend-unit
+        target: 60%
+      frontend-e2e-floor:
+        flags:
+          - frontend-e2e
+        target: 60%
 
     patch:
       default:
@@ -57,3 +70,22 @@ ignore:
   - "apps/web/src/routeTree.gen.ts"
   - "apps/web/src/shared/test/**"
   - "apps/web/src/test/**"
+
+# Core logic has its own, higher baseline (mirrors vitest.config.ts thresholds for the frontend).
+component_management:
+  individual_components:
+    - component_id: backend-core
+      name: backend core
+      paths:
+        - backend/internal/**
+      statuses:
+        - type: project
+          target: 80%
+    - component_id: frontend-core
+      name: frontend core
+      paths:
+        - apps/web/src/shared/api/**
+        - apps/web/src/shared/utils/**
+      statuses:
+        - type: project
+          target: 90%

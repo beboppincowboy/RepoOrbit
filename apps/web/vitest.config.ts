@@ -22,13 +22,14 @@ export default defineConfig({
         'src/test/**',
       ],
       thresholds: {
-        lines: 49,
-        functions: 35,
-        statements: 46,
-        branches: 31,
+        // 60% is the bottom line for every metric.
+        lines: 60,
+        functions: 60,
+        statements: 60,
+        branches: 60,
         // Core logic is cheap to test and shared by everything: hold it to a higher bar.
         'src/shared/{api,utils}/**': { lines: 90, functions: 90, statements: 90, branches: 80 },
-        'src/features/**': { lines: 55, functions: 40, statements: 52, branches: 38 },
+        'src/features/**': { lines: 60, functions: 60, statements: 60, branches: 60 },
       },
     },
   },
