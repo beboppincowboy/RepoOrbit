@@ -13,6 +13,7 @@ export default defineConfig({
   server: { proxy },
   build: {
     sourcemap: process.env.VITE_COVERAGE === "1",
+    minify: process.env.VITE_COVERAGE !== "1",
   },
   plugins: [tanstackStart({ spa: { enabled: true } }), react(), tailwindcss()],
 });
